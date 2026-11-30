@@ -1051,6 +1051,7 @@ const GIST_FILENAME = "papeles-fiscales-datos.json";
 // push trabado — si no, un simple reload podía perder cambios reales (ver
 // comentario largo en initApp).
 const SYNC_DIRTY_KEY = "papeles_fiscales_sync_dirty_v1";
+const BACKUP_PREPULL_KEY = "papeles_fiscales_backup_prepull_v1";
 
 function loadLocalStore() {
   try {
@@ -1111,7 +1112,7 @@ async function initApp() {
       }
     }
     const changed = await gistPull();
-    if (changed) { state.currentClientId = state.clients[0] && state.clients[0].id; pickDefaultPeriod(); render(); }
+    if (changed === true) { state.currentClientId = state.clients[0] && state.clients[0].id; pickDefaultPeriod(); render(); }
   }
 }
 
@@ -1352,6 +1353,19 @@ async function gistPull() {
     if (!file || !file.content) { state.syncStatus = "idle"; renderSidebar(); return false; }
     const parsed = JSON.parse(file.content);
     if (parsed && Array.isArray(parsed.clients)) {
+      // Protección: si el Gist trae MENOS clientes que los de este navegador, no se pisa en silencio
+      // (típico de un Gist que quedó con los datos de ejemplo). Hay que confirmar y se deja una copia.
+      const loc = state.clients.length, rem = parsed.clients.length;
+      if (loc > rem && !confirm(`Atención: el Gist de GitHub tiene ${rem} cliente${rem === 1 ? "" : "s"} y este navegador tiene ${loc}.\n\nSi seguís, se reemplazan los datos de este navegador por los del Gist (queda una copia de respaldo en este navegador).\n\n¿Reemplazar igual?`)) {
+        state.syncStatus = "idle"; renderSidebar();
+        return "cancel";
+      }
+      try {
+        const prev = JSON.parse(localStorage.getItem(BACKUP_PREPULL_KEY) || "null");
+        if (loc > 0 && (!prev || !Array.isArray(prev.clients) || prev.clients.length <= loc)) {
+          localStorage.setItem(BACKUP_PREPULL_KEY, JSON.stringify({ savedAt: new Date().toISOString(), clients: state.clients, periods: state.periods, extras: state.extras }));
+        }
+      } catch (e) { /* sin espacio: seguimos */ }
       state.clients = parsed.clients;
       state.periods = parsed.periods || {};
       state.extras = parsed.extras || state.extras || {};
@@ -1365,7 +1379,7 @@ async function gistPull() {
     state.syncStatus = "error";
     renderSidebar();
     showToast("No se pudo traer los datos de GitHub — revisá el token/Gist ID");
-    return false;
+    return null; // error: NO equivale a "Gist vacío" (no se debe subir nada encima)
   }
 }
 // Crea un Gist privado nuevo con el estado actual (para cuando todavía no
@@ -1429,11 +1443,16 @@ async function syncSaveFromModal() {
   if (!gistId) { await gistCreate(token); return; }
   saveSyncConfig({ token, gistId });
   const pulled = await gistPull();
-  if (pulled) {
+  if (pulled === true) {
     state.currentClientId = state.clients[0] && state.clients[0].id;
     pickDefaultPeriod();
     showToast("Datos traídos de GitHub");
+  } else if (pulled !== false) {
+    // Error al traer (red, token, límite) o el usuario canceló: NO se sube nada, para no pisar el Gist.
+    renderSyncModal();
+    return;
   } else {
+    // El Gist existe pero todavía no tiene datos: recién ahí se sube lo de este navegador.
     const pushed = await gistPush();
     if (!pushed) { renderSyncModal(); return; } // error: dejamos el modal abierto para reintentar
     showToast("Sincronizado con GitHub");
@@ -1443,7 +1462,7 @@ async function syncSaveFromModal() {
 }
 async function syncPullFromModal() {
   const ok = await gistPull();
-  if (ok) {
+  if (ok === true) {
     state.currentClientId = state.clients[0] && state.clients[0].id;
     pickDefaultPeriod();
     showToast("Datos actualizados desde GitHub");
