@@ -2239,11 +2239,18 @@ function mailImpuestosDe(client, period) {
   if (client.iibbLocal.enabled) a.push("iibbLocal");
   if (client.iibbCM.enabled && !(client.iibbCM.hasta && period > client.iibbCM.hasta)) a.push("iibbCM");
   if (client.iva.enabled) a.push("iva");
+  if (monoEnabled(client)) a.push("mono");
   return a;
 }
 // Importe del impuesto en el período: { tipo: "pagar"|"favor", monto, nota }
 function mailCalc(client, key, period) {
   try {
+    // Monotributo: el VEP es la cuota mensual completa (integrado + SIPA + obra social + IIBB/muni si corresponde).
+    // `period` es el período de la app (el que se ve en el dashboard).
+    if (key === "mono") {
+      const mc = monoCalc(client, period);
+      return { tipo: "pagar", monto: mc.cuotaTotal || 0, nota: "" };
+    }
     if (key === "iva") {
       const r = calcIvaFor(client, period);
       if (r.saldoAPagar > 0) return { tipo: "pagar", monto: r.saldoAPagar, nota: "" };
@@ -2265,18 +2272,22 @@ function mailCalc(client, key, period) {
     return { tipo: "pagar", monto: 0, nota: "" };
   } catch (e) { return { tipo: "pagar", monto: 0, nota: "" }; }
 }
+// Monotributo: el período que lleva el mail es el del mes de vencimiento del VEP (en el dashboard se ve
+// un mes antes: por ejemplo, en diciembre se ve "Noviembre" y el VEP es del período 12/2026).
+// Por eso `it.period` (el que se muestra) es el período de la app + 1 y los cálculos usan el de la app.
 function mailItemSet(client, it, period) {
   it.period = period;
-  const c = mailCalc(client, it.key, period);
+  const calcP = it.key === "mono" ? addMonths(period, -1) : period;
+  const c = mailCalc(client, it.key, calcP);
   it.tipo = c.tipo; it.monto = c.monto; it.montoTxt = fmtMoneyRaw(c.monto); it.nota = c.nota;
-  it.venc = vencimientoDe(client, it.key, period) || "";
+  it.venc = vencimientoDe(client, it.key, calcP) || "";
 }
 function mailTxtBuild(client, st) {
   const inc = st.items.filter((i) => i.modo !== "no");
-  const dobleIibb = st.items.filter((i) => i.modo !== "no" && i.key !== "iva").length > 1;
-  const imp = (i) => i.key === "iva" ? "IVA" : (dobleIibb ? (i.key === "iibbLocal" ? "IIBB Local" : "IIBB Convenio Multilateral") : "IIBB");
+  const dobleIibb = st.items.filter((i) => i.modo !== "no" && i.key !== "iva" && i.key !== "mono").length > 1;
+  const imp = (i) => i.key === "mono" ? "Monotributo" : i.key === "iva" ? "IVA" : (dobleIibb ? (i.key === "iibbLocal" ? "IIBB Local" : "IIBB Convenio Multilateral") : "IIBB");
   const ord = [].concat(inc.filter((i) => i.modo === "definitiva"), inc.filter((i) => i.modo === "borrador"));
-  const perDistintos = new Set(ord.map((i) => i.period)).size > 1;
+  const perDistintos = new Set(ord.filter((i) => i.key !== "mono").map((i) => i.period)).size > 1;
   // IIBB Local de Río Negro únicamente (sin Convenio Multilateral): la DDJJ definitiva se envía con
   // "boleta de pago" (no hay acuse ni VEP) y solo si da a pagar.
   const rnSolo = !!(client.iibbLocal && client.iibbLocal.enabled && normalizeSearch(String(client.iibbLocal.jurisdiccion || "")).replace(/[^a-z]/g, "").indexOf("rionegro") === 0 && !st.items.some((i) => i.key === "iibbCM"));
@@ -2287,7 +2298,12 @@ function mailTxtBuild(client, st) {
     let intro;
     const primero = n === 0, asi = primero ? "" : "Asimismo, ";
     const cap = (t) => primero ? t : t.charAt(0).toLowerCase() + t.slice(1);
-    if (i.modo === "definitiva") {
+    if (i.key === "mono") {
+      // VEP de Monotributo: siempre lleva importe y fecha de vencimiento del pago.
+      intro = cap(`Adjunto VEP de Monotributo correspondiente al periodo ${per}:`);
+      lineas.push({ label: "Importe a pagar", valor: mailMoneyTxt(monto) });
+      lineas.push({ label: "Fecha de vencimiento", valor: mailFechaTxt(i.venc) || "[completar fecha]" });
+    } else if (i.modo === "definitiva") {
       intro = (rnSolo && i.key === "iibbLocal")
         ? (conPago ? cap(`Se adjunta DDJJ y boleta de pago de ${imp(i)} correspondiente al periodo ${per}:`) : cap(`Se adjunta DDJJ de ${imp(i)} correspondiente al periodo ${per}:`))
         : conPago ? cap(`Se adjunta DDJJ, acuse de presentación y VEP de ${imp(i)} correspondiente al periodo ${per}:`) : cap(`Se adjunta DDJJ y acuse de presentación de ${imp(i)} correspondiente al periodo ${per}:`);
@@ -2308,7 +2324,7 @@ function mailTxtBuild(client, st) {
   if (ord.length) {
     // Formato: "CLIENTE - DDJJ IIBB + BORRADOR IVA PERIODO 11/2026" (todo en mayúsculas,
     // sin puntos en el nombre; si los períodos difieren, cada ítem lleva el suyo y sin "PERIODO").
-    const nm = (i) => (i.modo === "borrador" ? "BORRADOR " : "DDJJ ") + imp(i).replace("IIBB Convenio Multilateral", "IIBB CM") + (pers.length > 1 ? " " + mailPeriodTxt(i.period) : "");
+    const nm = (i) => i.key === "mono" ? "VEP MONOTRIBUTO" + (pers.length > 1 ? " " + mailPeriodTxt(i.period) : "") : (i.modo === "borrador" ? "BORRADOR " : "DDJJ ") + imp(i).replace("IIBB Convenio Multilateral", "IIBB CM") + (pers.length > 1 ? " " + mailPeriodTxt(i.period) : "");
     asunto = `${String(client.name || "").replace(/\./g, "").replace(/\s+/g, " ").trim()} - ${ord.map(nm).join(" + ")}` + (pers.length === 1 ? ` PERIODO ${pers[0]}` : "");
     asunto = asunto.toUpperCase();
   }
@@ -2332,14 +2348,19 @@ function mailTxtBuild(client, st) {
   }
   return { html, plain: plain.replace(/\n{3,}/g, "\n\n").trim(), asunto, vacio: !bloques.length, faltaFecha: bloques.some((b) => b.lineas.some((l) => l.valor === "[completar fecha]")) };
 }
-function openMailTxtModal(client) {
+// foco: "mono" abre el mail con solo el VEP de Monotributo (período de la app = `periodo`).
+function openMailTxtModal(client, foco, periodo) {
   if (!client) return;
-  const period = state.currentPeriod;
+  const period = periodo || state.currentPeriod;
   const keys = mailImpuestosDe(client, period);
-  if (!keys.length) { showToast("Este cliente no tiene IVA ni IIBB activados."); return; }
+  if (!keys.length) { showToast("Este cliente no tiene IVA, IIBB ni Monotributo activados."); return; }
+  const soloMono = keys.length === 1 && keys[0] === "mono";
   const items = keys.map((k) => {
-    const it = { key: k, modo: presentadoDe(client, k, period) ? "definitiva" : "borrador" };
-    mailItemSet(client, it, period);
+    let modo;
+    if (k === "mono") modo = foco === "mono" || soloMono ? "definitiva" : "no";
+    else modo = foco === "mono" ? "no" : presentadoDe(client, k, period) ? "definitiva" : "borrador";
+    const it = { key: k, modo };
+    mailItemSet(client, it, k === "mono" ? addMonths(period, 1) : period);
     return it;
   });
   mailTxtState = { clientId: client.id, items };
@@ -2355,17 +2376,17 @@ function mailPeriodOptions(sel) {
 function renderMailTxtModal() {
   const st = mailTxtState, client = st && getClient(st.clientId);
   if (!client) return;
-  const nombre = { iva: "IVA", iibbLocal: "IIBB Local", iibbCM: "IIBB Convenio Multilateral" };
+  const nombre = { iva: "IVA", iibbLocal: "IIBB Local", iibbCM: "IIBB Convenio Multilateral", mono: "Monotributo (VEP)" };
   const rows = st.items.map((i, n) => {
     const on = i.modo !== "no", def = i.modo === "definitiva";
     const sinPago = !(i.tipo === "pagar" && num(i.montoTxt) > 0);
     const ventxt = def && sinPago ? "—" : mailFechaTxt(i.venc);
-    const nota = i.modo === "no" ? "" : def ? "Definitiva con saldo a favor o $ 0: <b>no lleva fecha de vencimiento</b> ni VEP." : "Borrador: <b>siempre</b> lleva el vencimiento de <b>presentación</b> (sale del calendario según CUIT) y cierra con “Aguardo confirmación”.";
+    const nota = i.modo === "no" ? "" : i.key === "mono" ? "VEP de Monotributo: el importe es la cuota mensual de la pestaña Monotributo y el período es el del mes de vencimiento." : def ? "Definitiva con saldo a favor o $ 0: <b>no lleva fecha de vencimiento</b> ni VEP." : "Borrador: <b>siempre</b> lleva el vencimiento de <b>presentación</b> (sale del calendario según CUIT) y cierra con “Aguardo confirmación”.";
     const faltaV = on && !(def && sinPago) && !i.venc;
     return `<div style="border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:10px;background:var(--surface-2)">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:${on ? 10 : 0}px;flex-wrap:wrap">
         <b style="font-size:14px">${nombre[i.key]}</b>
-        <div class="seg">${[["no", "No incluir"], ["borrador", "Borrador"], ["definitiva", "Definitiva"]].map(([m, l]) => `<button type="button" class="${i.modo === m ? "on" : ""}" data-mt="modo" data-n="${n}" data-v="${m}">${l}</button>`).join("")}</div>
+        <div class="seg">${(i.key === "mono" ? [["no", "No incluir"], ["definitiva", "Enviar VEP"]] : [["no", "No incluir"], ["borrador", "Borrador"], ["definitiva", "Definitiva"]]).map(([m, l]) => `<button type="button" class="${i.modo === m ? "on" : ""}" data-mt="modo" data-n="${n}" data-v="${m}">${l}</button>`).join("")}</div>
       </div>
       ${on ? `<div style="display:grid;grid-template-columns:104px minmax(0,1fr) minmax(0,1fr);gap:10px;font-size:12px">
         <div class="field"><span style="color:var(--muted)">Período</span><select data-mt="period" data-n="${n}" style="width:100%">${mailPeriodOptions(i.period)}</select></div>
@@ -3762,7 +3783,7 @@ function presentadoBarHtml(client, taxKey, period) {
   let montoVep = "";
   if (taxKey === "mono") { const mc = monoCalc(client, period); if (mc.cuotaTotal > 0) montoVep = ` · VEP por ${fmtMoney(mc.cuotaTotal)}${mc.iibb > 0 ? " (incluye IIBB " + escapeHtml(mc.iibbProv) + ")" : ""}`; }
   return `<div class="pres-bar ${pres ? "on" : ""}"><label class="switch"><input type="checkbox" ${pres ? "checked" : ""} data-action="presentado-check" data-client="${client.id}" data-tax="${taxKey}" data-period="${period}"><span class="slider"></span></label>
-    <div><b>${nombre}</b><div class="hint-sm" style="font-size:12px;">${pres ? (taxKey === "mono" ? "Enviado el " : "Marcada el ") + f : (taxKey === "mono" ? "VEP sin enviar" : "Pendiente")}${montoVep}${vto ? ` · vence ${fmtFechaCorta(vto)} ${pres ? "" : `<span class="u-${u}">${URG_ICON[u]} ${diasTexto(dias)}</span>`}` : ` · <span title="Sin fecha de vencimiento cargada para esta jurisdicción o terminación de CUIT">sin fecha de vencimiento</span>`}</div></div></div>`;
+    <div><b>${nombre}</b><div class="hint-sm" style="font-size:12px;">${pres ? (taxKey === "mono" ? "Enviado el " : "Marcada el ") + f : (taxKey === "mono" ? "VEP sin enviar" : "Pendiente")}${montoVep}${vto ? ` · vence ${fmtFechaCorta(vto)} ${pres ? "" : `<span class="u-${u}">${URG_ICON[u]} ${diasTexto(dias)}</span>`}` : ` · <span title="Sin fecha de vencimiento cargada para esta jurisdicción o terminación de CUIT">sin fecha de vencimiento</span>`}</div></div>${taxKey === "mono" ? `<button type="button" class="btn btn-sm btn-accent" style="margin-left:auto;white-space:nowrap;" data-action="open-mail-mono" data-client="${client.id}" data-period="${period}" title="Texto del mail para mandar el VEP de Monotributo al cliente">✉ Texto para el mail</button>` : ""}</div>`;
 }
 function estadoDatos(client, taxKey, period) {
   try {
@@ -5551,6 +5572,7 @@ document.addEventListener("click", (e) => {
   else if (action === "export-excel-iibb") { exportClientToExcel(currentClient(), "iibb"); }
   else if (action === "open-pdf-preview") { openPdfPreviewModal(currentClient()); }
   else if (action === "open-mail-txt") { openMailTxtModal(currentClient()); }
+  else if (action === "open-mail-mono") { openMailTxtModal(getClient(btn.dataset.client), "mono", btn.dataset.period); }
   else if (action === "pdf-scope") { state.pdfScope = btn.dataset.scope; openPdfPreviewModal(currentClient(), btn.dataset.scope); }
   else if (action === "pdf-print") { window.print(); }
   else if (action === "add-activity") { mutateClient(currentClient().id, (c) => c.iibbCM.activities.push({ code: "", desc: "" })); render(); }
@@ -9954,7 +9976,7 @@ function renderMonoVepView() {
       <td style="text-align:center;">${f.sinCat ? `<span class="hint-sm" style="color:var(--pagar);">Sin cat.</span>` : `<b>${escapeHtml(c.mono.categoria)}</b>`}</td>
       <td style="text-align:center;">${f.sinCat ? "—" : `<button type="button" class="linklike" style="font-weight:700;" title="Ver el detalle de cada concepto" data-action="mono-vep-detalle" data-client="${c.id}" data-period="${period}">${fmtMoney(mc.cuotaTotal)} <span style="color:var(--accent);font-weight:400;">ⓘ</span></button>`}</td>
       <td style="text-align:center;">${f.vto ? `${fmtFechaCorta(f.vto)}${f.pres ? "" : `<div class="hint-sm u-${u}">${URG_ICON[u]} ${diasTexto(f.dias)}</div>`}` : `<span class="hint-sm">Sin fecha</span>`}</td>
-      <td style="text-align:center;">${f.sinCat ? `<span class="hint-sm">—</span>` : `<button type="button" class="est ${f.pres ? "est-ok" : f.dias != null && f.dias < 0 ? "est-venc" : "est-falta"}" title="${f.pres ? "VEP enviado. Click para desmarcar." : "VEP sin enviar. Click para marcarlo como enviado."}" data-action="presentado-toggle" data-client="${c.id}" data-tax="mono" data-period="${period}">${f.pres ? "✓ Enviado" : f.dias != null && f.dias < 0 ? "⛔ Sin enviar" : "○ Sin enviar"}</button>${f.pres && f.fEnv ? `<div class="hint-sm">el ${f.fEnv}</div>` : ""}`}</td>
+      <td style="text-align:center;">${f.sinCat ? `<span class="hint-sm">—</span>` : `<button type="button" class="est ${f.pres ? "est-ok" : f.dias != null && f.dias < 0 ? "est-venc" : "est-falta"}" title="${f.pres ? "VEP enviado. Click para desmarcar." : "VEP sin enviar. Click para marcarlo como enviado."}" data-action="presentado-toggle" data-client="${c.id}" data-tax="mono" data-period="${period}">${f.pres ? "✓ Enviado" : f.dias != null && f.dias < 0 ? "⛔ Sin enviar" : "○ Sin enviar"}</button>${f.pres && f.fEnv ? `<div class="hint-sm">el ${f.fEnv}</div>` : ""}<div style="margin-top:4px;"><button type="button" class="btn btn-sm" data-action="open-mail-mono" data-client="${c.id}" data-period="${period}" title="Texto del mail con el VEP de ${escapeHtml(c.name)}">✉ Mail</button></div>`}</td>
     </tr>`;
   }).join("") || `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:24px;">${todas.length ? "No hay clientes en este filtro." : "Ningún cliente tiene Monotributo activado."}</td></tr>`;
   return `
