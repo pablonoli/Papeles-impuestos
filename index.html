@@ -3097,20 +3097,34 @@ function renderIibbLocalTab(client) {
       <td class="num readonly">${fmtMoney(a.impuesto)}</td>
     </tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--muted)">Cargá las actividades de esta jurisdicción en Configuración.</td></tr>`;
 
-  const historyPeriods = listPeriodsWithTax(client.id, "iibbLocal").slice(-12);
+  // Resumen de DDJJ presentadas: TODOS los meses, desde el primero con datos del cliente hasta el último período
+  // fiscal (el mes anterior al actual), aunque hayan quedado en cero. Salen del resumen solo los que se marcan
+  // como "no presentada" (✕ en la fila); abajo quedan listados para volver a incluirlos.
+  const sinPresDe = (p) => { const dd = getDoc(client.id, p); return !!(dd && dd.sinPresentar && dd.sinPresentar.iibbLocal); };
+  const periodosConDatos = [...listPeriodsWithTax(client.id, "iva"), ...listPeriodsWithTax(client.id, "iibbLocal"), ...listPeriodsWithTax(client.id, "iibbCM")].sort();
+  const todosLosMeses = [];
+  if (periodosConDatos.length) {
+    const ini = periodosConDatos[0], ultFiscal = addMonths(todayPeriod(), -1);
+    const fin = periodosConDatos[periodosConDatos.length - 1] > ultFiscal ? periodosConDatos[periodosConDatos.length - 1] : ultFiscal;
+    for (let q = ini < MIN_PERIOD ? MIN_PERIOD : ini; q <= fin; q = addMonths(q, 1)) todosLosMeses.push(q);
+  }
+  const noPresentadas = todosLosMeses.filter(sinPresDe);
+  const historyPeriods = todosLosMeses.filter((q) => !sinPresDe(q));
   const history = historyPeriods.map((p) => {
     const rr = calcIibbLocalFor(client, p);
     const retPercRecban = rr.retenciones + rr.percepciones + rr.recaudacionesBancarias;
-    return `<tr class="${p === period ? "row-current" : ""}"><td>${periodLabel(p)}</td><td class="num">${fmtMoney(rr.baseImponible)}</td><td class="num">${fmtMoney(rr.impuesto)}</td><td class="num">${fmtMoney(retPercRecban)}</td><td class="num ${rr.saldoAPagar > 0 ? "cell-pagar" : ""}">${rr.saldoAPagar > 0 ? fmtMoney(rr.saldoAPagar) : "—"}</td><td class="num ${rr.saldoAFavor > 0 ? "cell-favor" : ""}">${rr.saldoAFavor > 0 ? fmtMoney(rr.saldoAFavor) : "—"}</td></tr>`;
+    return `<tr class="${p === period ? "row-current" : ""}"><td>${periodLabel(p)}</td><td class="num">${fmtMoney(rr.baseImponible)}</td><td class="num">${fmtMoney(rr.impuesto)}</td><td class="num">${fmtMoney(retPercRecban)}</td><td class="num ${rr.saldoAPagar > 0 ? "cell-pagar" : ""}">${rr.saldoAPagar > 0 ? fmtMoney(rr.saldoAPagar) : "—"}</td><td class="num ${rr.saldoAFavor > 0 ? "cell-favor" : ""}">${rr.saldoAFavor > 0 ? fmtMoney(rr.saldoAFavor) : "—"}</td><td style="text-align:center;"><button type="button" class="btn btn-sm btn-ghost" data-action="iibbl-sinpres" data-period="${p}" data-on="1" title="Marcar como NO presentada: sale de este resumen">✕</button></td></tr>`;
   }).join("");
   const historyTotals = historyPeriods.reduce((acc, p) => {
     const rr = calcIibbLocalFor(client, p);
     acc.base += rr.baseImponible; acc.impuesto += rr.impuesto;
     acc.retPercRecban += rr.retenciones + rr.percepciones + rr.recaudacionesBancarias;
-    acc.aPagar += rr.saldoAPagar; acc.aFavor += rr.saldoAFavor;
+    acc.aPagar += rr.saldoAPagar;
+    acc.aFavor = rr.saldoAFavor; // el saldo a favor es un acumulado (arrastra de mes a mes): el total es el del último mes, no la suma
     return acc;
   }, { base: 0, impuesto: 0, retPercRecban: 0, aPagar: 0, aFavor: 0 });
-  const historyTotalsRow = historyPeriods.length ? `<tr class="total-row"><td>Totales</td><td class="num">${fmtMoney(historyTotals.base)}</td><td class="num">${fmtMoney(historyTotals.impuesto)}</td><td class="num">${fmtMoney(historyTotals.retPercRecban)}</td><td class="num">${fmtMoney(historyTotals.aPagar)}</td><td class="num">${fmtMoney(historyTotals.aFavor)}</td></tr>` : "";
+  const historyTotalsRow = historyPeriods.length ? `<tr class="total-row"><td>Totales</td><td class="num">${fmtMoney(historyTotals.base)}</td><td class="num">${fmtMoney(historyTotals.impuesto)}</td><td class="num">${fmtMoney(historyTotals.retPercRecban)}</td><td class="num">${fmtMoney(historyTotals.aPagar)}</td><td class="num">${fmtMoney(historyTotals.aFavor)}</td><td></td></tr>` : "";
+  const noPresHtml = noPresentadas.length ? `<p class="hint-sm" style="margin:10px 0 0;">No presentadas (fuera del resumen): ${noPresentadas.map((q) => `<button type="button" class="btn btn-sm" style="margin:2px 4px 2px 0;" data-action="iibbl-sinpres" data-period="${q}" data-on="0" title="Volver a incluir en el resumen">${periodLabel(q)} · volver a incluir</button>`).join("")}</p>` : "";
 
   return `
     <div style="display:flex;flex-direction:column;gap:16px;">
@@ -3147,10 +3161,12 @@ function renderIibbLocalTab(client) {
         <div class="card-head"><h3>Resumen de DDJJ presentadas</h3></div>
         <div class="card-body">
           <div class="table-scroll"><table class="table-compact">
-            <tr><th>Período</th><th>Base imponible</th><th>Impuesto</th><th>Ret./Perc./Rec. banc.</th><th>A pagar</th><th>A favor</th></tr>
-            ${history || `<tr><td colspan="6" style="text-align:center;color:var(--muted)">Sin períodos cargados todavía.</td></tr>`}
+            <tr><th>Período</th><th>Base imponible</th><th>Impuesto</th><th>Ret./Perc./Rec. banc.</th><th>A pagar</th><th>A favor</th><th></th></tr>
+            ${history || `<tr><td colspan="7" style="text-align:center;color:var(--muted)">Sin períodos cargados todavía.</td></tr>`}
             ${historyTotalsRow}
           </table></div>
+          <p class="hint-sm" style="margin:8px 0 0;">Figuran todos los meses desde el primero cargado, aunque no hayan tenido movimiento. Con ✕ sacás los que no se presentaron.</p>
+          ${noPresHtml}
         </div>
       </div>
     </div>`;
@@ -5572,6 +5588,10 @@ document.addEventListener("click", (e) => {
   else if (action === "export-excel-iibb") { exportClientToExcel(currentClient(), "iibb"); }
   else if (action === "open-pdf-preview") { openPdfPreviewModal(currentClient()); }
   else if (action === "open-mail-txt") { openMailTxtModal(currentClient()); }
+  else if (action === "iibbl-sinpres") {
+    const cl = currentClient(), per = btn.dataset.period, on = btn.dataset.on === "1";
+    if (cl && per) { touchDoc(cl.id, per, (doc) => { doc.sinPresentar = doc.sinPresentar || {}; if (on) doc.sinPresentar.iibbLocal = true; else delete doc.sinPresentar.iibbLocal; }); render(); }
+  }
   else if (action === "open-mail-mono") { openMailTxtModal(getClient(btn.dataset.client), "mono", btn.dataset.period); }
   else if (action === "pdf-scope") { state.pdfScope = btn.dataset.scope; openPdfPreviewModal(currentClient(), btn.dataset.scope); }
   else if (action === "pdf-print") { window.print(); }
