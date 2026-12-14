@@ -6387,6 +6387,7 @@ function importArcaComprobantes(clientId, period, file, sumar) {
           else if (n.indexOf("neto gravado") !== -1) col.neto = i;
           else if (n === "exento") col.exento = i;
           else if (n === "iva") col.iva = i;
+          else if (n.indexOf("tipo cambio") !== -1 || n.indexOf("tipo de cambio") !== -1) col.tc = i;
         });
         break;
       }
@@ -6405,6 +6406,7 @@ function importArcaComprobantes(clientId, period, file, sumar) {
     let montoSinAlicuota = 0, comprobantesMixtos = 0;
     let montoSinLetra = 0;
     let ivaTur = 0, comprobantesT = 0; // Facturas T → crédito fiscal TurIVA
+    let comprobantesME = 0; // comprobantes en moneda extranjera (convertidos a pesos con su tipo de cambio)
 
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r];
@@ -6421,12 +6423,16 @@ function importArcaComprobantes(clientId, period, file, sumar) {
       // negativo en el export de ARCA — se trabaja con el valor absoluto, ya
       // que acá se guardan como un monto positivo de "N.C. emitidas" que el
       // propio papel de trabajo resta del débito (no como un neto negativo).
-      const netoGravado = Math.abs(num(row[col.neto]));
-      const ivaMonto = Math.abs(num(row[col.iva]));
-      const exentoMonto = Math.abs(col.exento != null ? num(row[col.exento]) : 0);
+      // Comprobantes en moneda extranjera (ej. Factura A en USD): el Excel trae los importes en la moneda
+      // original y el tipo de cambio en otra columna; el libro y el portal los toman en pesos (importe × TC).
+      const tcFila = col.tc != null && num(row[col.tc]) > 0 ? num(row[col.tc]) : 1;
+      const netoGravado = round2(Math.abs(num(row[col.neto])) * tcFila);
+      const ivaMonto = round2(Math.abs(num(row[col.iva])) * tcFila);
+      const exentoMonto = round2(Math.abs(col.exento != null ? num(row[col.exento]) : 0) * tcFila);
 
       if (fecha.y !== targetY || fecha.m !== targetM) { comprobantesFueraDePeriodo++; continue; }
       comprobantesEnPeriodo++;
+      if (tcFila !== 1) comprobantesME++;
 
       const letraMatch = tipo.match(/([A-Z])\s*$/);
       const letra = letraMatch ? letraMatch[1] : null;
@@ -6536,6 +6542,7 @@ function importArcaComprobantes(clientId, period, file, sumar) {
 
     let msg = sumar ? `Sumados ${comprobantesOk} comprobantes de ${periodLabel(period)} a lo ya importado (${codesImportados.length} actividad(es)).` : `Importados ${comprobantesOk} comprobantes de ${periodLabel(period)} en ${codesImportados.length} actividad(es).`;
     if (comprobantesT > 0) msg += `\n\nFacturas T: ${comprobantesT} comprobante(s). Cargué ${fmtMoney(creditoTurTotal)} como crédito fiscal TurIVA y activé TurIVA en este período.`;
+    if (comprobantesME > 0) msg += `\n\nMoneda extranjera: ${comprobantesME} comprobante(s) del período estaban en dólares u otra moneda; los pasé a pesos con el tipo de cambio de cada uno, como hace el libro.`;
     if (comprobantesMixtos > 0) msg += `\n\n${comprobantesMixtos} comprobante(s) traían 21 % y 10,5 % juntos: repartí el neto entre las dos alícuotas según el IVA que figura.`;
     if (montoSinPV > 0) msg += `\n\nOjo: ${fmtMoney(montoSinPV)} corresponden a punto(s) de venta sin configurar (${[...pvSinConfigurar].join(", ")}) — andá a Configuración → IVA → Puntos de venta y asignalos.`;
     if (montoSinAlicuota > 0) msg += `\n\n${fmtMoney(montoSinAlicuota)} tienen una alícuota que no pude identificar como 10,5% ni 21% — revisalos a mano.`;
