@@ -5839,6 +5839,7 @@ document.addEventListener("click", (e) => {
       codes.forEach((code) => { n += actMigrar(cl.id, rg, code, sel.value).length; });
       render();
       showToast(`Listo: ${codes.join(", ")} pasó a ${sel.value}`);
+      if (rg === "iva") ofrecerQuitarEnIibb(cl.id, codes, sel.value);
     }
   }
   else if (action === "add-pv-iva") { mutateClient(currentClient().id, (c) => { if (!c.iva.puntosVenta) c.iva.puntosVenta = []; c.iva.puntosVenta.push({ puntoVenta: "", code: "", alicuota: "21" }); }); render(); }
@@ -7118,6 +7119,25 @@ function actHuerfanasHtml(client, regimen) {
     </div></div>`;
 }
 
+// Al pasar una actividad de IVA a otra, en IIBB puede quedar cargada la vieja (el buscador la agrega en todos los
+// regímenes) y se duplica el total: se ofrece quitarla también ahí, pasando lo cargado a la actividad nueva.
+async function ofrecerQuitarEnIibb(clientId, codes, to) {
+  const c = getClient(clientId);
+  if (!c || !to) return;
+  for (const rg of ["iibbLocal", "iibbCM"]) {
+    const R = ACT_REGIMENES[rg], cfg = R.cfg(c);
+    if (!cfg.enabled) continue;
+    const aqui = codes.filter((code) => cfg.activities.some((a) => a.code === code));
+    if (!aqui.length || !cfg.activities.some((a) => a.code === to)) continue;
+    const ok = await appConfirm(`${aqui.join(", ")} también está cargada en ${R.nombre}. Si queda ahí, esas ventas se cuentan dos veces. ¿La quito de ${R.nombre} y paso lo cargado a ${to}?`, { ok: "Sí, quitarla", cancel: "No, dejarla" });
+    if (!ok) continue;
+    aqui.forEach((code) => {
+      actMigrar(c.id, rg, code, to);
+      mutateClient(c.id, (cl) => { const arr = R.cfg(cl).activities; const i = arr.findIndex((x) => x.code === code); if (i >= 0) arr.splice(i, 1); });
+    });
+    render();
+  }
+}
 function quitarActividadCfg(regimen, idx) {
   mutateClient(currentClient().id, (c) => ACT_REGIMENES[regimen].cfg(c).activities.splice(idx, 1));
   render();
@@ -7167,6 +7187,7 @@ function confirmarQuitarActividad(regimen, idx, pasar) {
   document.getElementById("modal-root").innerHTML = "";
   render();
   showToast(to ? `Listo: lo de ${code} pasó a ${to} (${movidos.length} período${movidos.length === 1 ? "" : "s"})` : `Actividad ${code} quitada`);
+  if (to && regimen === "iva" && code) ofrecerQuitarEnIibb(c.id, [code], to);
 }
 
 function openActivityPickerModal(target) {
