@@ -7943,7 +7943,8 @@ function rnTxtLeer(wb, fname) {
   if (idx.length !== RNTXT_TIPOS[tipo].cols) return { error: "las columnas no son las esperadas (encontré " + idx.length + " y esperaba " + RNTXT_TIPOS[tipo].cols + ")" };
   const iLetra = idx.find((i) => heads[i].indexOf("letra") === 0);
   const iImp = idx[idx.length - 1];
-  const lineas = []; let total = 0, letraFix = 0;
+  const lineas = []; let total = 0, letraFix = 0, unif = 0;
+  const vistos = {}, filas = [];
   for (let r = hi + 1; r < rows.length; r++) {
     const row = rows[r];
     if (!/^\d+$/.test(String(row[0] == null ? "" : row[0]).trim())) continue;
@@ -7957,9 +7958,16 @@ function rnTxtLeer(wb, fname) {
       if (tipo === "per" && i === iLetra && v.trim() === "") { letraFix++; return "A"; }
       return v;
     });
-    lineas.push(celdas.join(";"));
+    // Percepciones: dos filas del mismo comprobante y día se unifican en una sola (se suman los importes),
+    // porque la plataforma las toma duplicadas.
+    const clave = tipo === "per" ? celdas.slice(0, -1).join(";") : "";
+    if (clave && vistos[clave] != null) { const o = vistos[clave]; o.imp = Math.round((o.imp + imp) * 100) / 100; unif++; continue; }
+    const o = { celdas, imp };
+    if (clave) vistos[clave] = o;
+    filas.push(o);
   }
-  return { fname, tipo, cuit, razon, periodo, lineas, total: Math.round(total * 100) / 100, letraFix };
+  filas.forEach((o) => { o.celdas[o.celdas.length - 1] = rnTxtMonto(o.imp); lineas.push(o.celdas.join(";")); });
+  return { fname, tipo, cuit, razon, periodo, lineas, total: Math.round(total * 100) / 100, letraFix, unif };
 }
 function rnTxtCargar(files) {
   if (!files.length) return;
@@ -8026,7 +8034,7 @@ function renderRnTxtView() {
       if (!it) return `<tr><td style="text-align:left;">${T.label}</td><td colspan="4" style="text-align:left;color:var(--muted);">No cargaste este Excel</td></tr>`;
       let sis = `<span class="hint-sm">—</span>`;
       if (c) { const cargado = num(dl[T.campo]); sis = Math.abs(cargado - it.total) < 0.01 ? `${fmtMoney(cargado)} <span class="hint-sm" style="color:var(--favor);">✓ coincide</span>` : `${fmtMoney(cargado)} <span class="hint-sm u-urg">≠ difiere ${fmtMoney(it.total - cargado)}</span>`; }
-      const extra = it.letraFix ? `<div class="hint-sm">${it.letraFix} sin letra → se puso "A"</div>` : "";
+      const extra = (it.letraFix ? `<div class="hint-sm">${it.letraFix} sin letra → se puso "A"</div>` : "") + (it.unif ? `<div class="hint-sm">${it.unif} línea${it.unif === 1 ? "" : "s"} del mismo comprobante y día unificada${it.unif === 1 ? "" : "s"} (se sumaron los importes)</div>` : "");
       return `<tr><td style="text-align:left;"><b>${T.label}</b><div class="hint-sm">${escapeHtml(it.fname)}</div>${extra}</td>
         <td class="num">${it.lineas.length}</td><td class="num">${fmtMoney(it.total)}</td><td class="num">${sis}</td>
         <td style="text-align:center;white-space:nowrap;">${it.lineas.length ? `<button type="button" class="btn btn-sm btn-accent" data-action="rntxt-bajar" data-key="${key}">⬇ TXT</button>` : `<span class="hint-sm">Sin movimientos</span>`} <button type="button" class="btn btn-sm" data-action="rntxt-quitar" data-key="${key}" title="Quitar este Excel">✕</button></td></tr>`;
@@ -8043,7 +8051,7 @@ function renderRnTxtView() {
         <li>Cargalos acá, todos juntos o de a uno. El sistema reconoce solo el cliente (por el CUIT) y el período.</li>
         <li>Descargá los TXT y subilos a la plataforma.</li>
       </ol>
-      <p class="hint-sm" style="margin:0;">Las percepciones sin letra de comprobante salen con "A". Si cargás un Excel de nuevo, reemplaza al anterior.</p></div></div>`;
+      <p class="hint-sm" style="margin:0;">Las percepciones sin letra de comprobante salen con "A" y las que repiten día y comprobante se unifican en una sola línea. Si cargás un Excel de nuevo, reemplaza al anterior.</p></div></div>`;
   return `
     <div class="topbar"><div class="client-title"><h1>TXT Río Negro</h1><div class="meta"><span>Retenciones · Recaudaciones bancarias · Percepciones</span><span>·</span><span>${habilitados.length} cliente${habilitados.length === 1 ? "" : "s"} con IIBB solo en Río Negro</span></div></div>
       <div class="topbar-actions">${lista.length ? `<button type="button" class="btn" data-action="rntxt-limpiar">Limpiar</button>` : ""}<label class="btn btn-accent" style="cursor:pointer;">📂 Cargar Excel del sistema<input type="file" accept=".xls,.xlsx" multiple style="display:none;" data-action="rntxt-file"></label></div></div>
