@@ -3417,6 +3417,7 @@ function renderConfigTab(client) {
                 <td><button class="btn btn-ghost btn-danger btn-sm" data-action="remove-activity-iva" data-idx="${i}">Quitar</button></td>
               </tr>`).join("") || `<tr><td colspan="3" style="text-align:center;color:var(--muted)">Sin actividades cargadas.</td></tr>`}
             </table></div>
+            ${actHuerfanasHtml(client, "iva")}
             <button class="btn btn-sm" data-action="open-activity-picker-iva">+ Agregar actividad</button>
           </div>
           <div class="subsection">
@@ -3473,6 +3474,7 @@ function renderConfigTab(client) {
                 <td><button class="btn btn-ghost btn-danger btn-sm" data-action="remove-activity-local" data-idx="${i}">Quitar</button></td>
               </tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--muted)">Sin actividades cargadas.</td></tr>`}
             </table></div>
+            ${actHuerfanasHtml(client, "iibbLocal")}
             <button class="btn btn-sm" data-action="open-activity-picker-local">+ Agregar actividad</button>
           </div>
         </div>
@@ -3488,6 +3490,7 @@ function renderConfigTab(client) {
               <tr><th style="text-align:left;width:88px;padding-right:2px;">Código</th><th style="text-align:left;padding-left:2px;">Descripción</th><th style="text-align:left;">Régimen CM</th><th></th></tr>
               ${activityRows}
             </table></div>
+            ${actHuerfanasHtml(client, "iibbCM")}
             <button class="btn btn-sm" data-action="open-activity-picker-cm">+ Agregar actividad</button>
           </div>
 
@@ -5617,6 +5620,15 @@ document.addEventListener("click", (e) => {
   else if (action === "add-activity-local") { mutateClient(currentClient().id, (c) => c.iibbLocal.activities.push({ code: "", desc: "", alicuota: 0 })); render(); }
   else if (action === "remove-activity-local") { abrirQuitarActividad("iibbLocal", Number(btn.dataset.idx)); }
   else if (action === "remove-activity-iva") { abrirQuitarActividad("iva", Number(btn.dataset.idx)); }
+  else if (action === "act-huerfanas-pasar") {
+    const rg = btn.dataset.regimen, cl = currentClient(), sel = document.getElementById("act-huerf-dest-" + rg);
+    if (cl && sel && sel.value) {
+      const codes = Object.keys(actHuerfanas(cl.id, rg)); let n = 0;
+      codes.forEach((code) => { n += actMigrar(cl.id, rg, code, sel.value).length; });
+      render();
+      showToast(`Listo: ${codes.join(", ")} pasó a ${sel.value}`);
+    }
+  }
   else if (action === "add-pv-iva") { mutateClient(currentClient().id, (c) => { if (!c.iva.puntosVenta) c.iva.puntosVenta = []; c.iva.puntosVenta.push({ puntoVenta: "", code: "", alicuota: "21" }); }); render(); }
   else if (action === "remove-pv-iva") { const idx = Number(btn.dataset.idx); mutateClient(currentClient().id, (c) => c.iva.puntosVenta.splice(idx, 1)); render(); }
   else if (action === "open-activity-picker-local") { openActivityPickerModal("iibbLocal"); }
@@ -6835,6 +6847,51 @@ function actMigrar(clientId, regimen, from, to) {
   }
   return movidos;
 }
+// Actividades que ya no están en Configuración pero siguen con importes cargados en algún período
+// (por ejemplo, si se quitaron antes de que existiera el "pasar lo cargado a otra").
+function actHuerfanas(clientId, regimen) {
+  const R = ACT_REGIMENES[regimen], client = getClient(clientId);
+  if (!client) return {};
+  const vigentes = new Set((R.cfg(client).activities || []).map((a) => a.code));
+  const out = {};
+  Object.keys(state.periods[clientId] || {}).forEach((p) => {
+    const doc = state.periods[clientId][p];
+    R.contenedores.forEach((path) => {
+      const o = getDeep(doc, path, null);
+      if (!o || typeof o !== "object") return;
+      Object.keys(o).forEach((code) => {
+        if (!code || vigentes.has(code) || !actHayDatos(o[code])) return;
+        const e = out[code] = out[code] || { periodos: new Set(), pv: 0 };
+        e.periodos.add(p);
+      });
+    });
+  });
+  if (regimen === "iva") ((client.iva.puntosVenta || [])).forEach((x) => {
+    if (x.code && !vigentes.has(x.code)) { const e = out[x.code] = out[x.code] || { periodos: new Set(), pv: 0 }; e.pv++; }
+  });
+  return out;
+}
+function actHuerfanasHtml(client, regimen) {
+  const R = ACT_REGIMENES[regimen];
+  const h = actHuerfanas(client.id, regimen), codes = Object.keys(h);
+  if (!codes.length) return "";
+  const acts = (R.cfg(client).activities || []).filter((a) => a.code);
+  const filas = codes.map((code) => {
+    const e = h[code], pts = [];
+    if (e.periodos.size) pts.push(`${e.periodos.size} período${e.periodos.size === 1 ? "" : "s"}`);
+    if (e.pv) pts.push(`${e.pv} punto${e.pv === 1 ? "" : "s"} de venta`);
+    return `<b>${escapeHtml(code)}</b> (${pts.join(" y ")})`;
+  }).join(", ");
+  return `<div class="warn-banner" style="margin:8px 0;"><div class="wb-text">
+      ⚠ Hay importes cargados en actividades que ya no están en la lista: ${filas}. Mientras no los pases a una actividad vigente, <b>no se suman en los totales</b>.
+      ${acts.length ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+        <span>Pasar todo a:</span>
+        <select id="act-huerf-dest-${regimen}" style="min-width:260px;">${acts.map((a) => `<option value="${escapeHtml(a.code)}">${escapeHtml(a.code)} — ${escapeHtml(a.desc || "")}</option>`).join("")}</select>
+        <button class="btn btn-sm btn-accent" data-action="act-huerfanas-pasar" data-regimen="${regimen}">Pasar todo</button>
+      </div>` : `<div style="margin-top:6px;">Agregá primero la actividad correcta con "+ Agregar actividad".</div>`}
+    </div></div>`;
+}
+
 function quitarActividadCfg(regimen, idx) {
   mutateClient(currentClient().id, (c) => ACT_REGIMENES[regimen].cfg(c).activities.splice(idx, 1));
   render();
