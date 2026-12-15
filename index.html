@@ -2009,7 +2009,7 @@ function renderSidebar() {
       <button class="nav-btn ${state.view === "panel" ? "active" : ""}" data-action="nav-view" data-view="panel">📊 Panel de clientes</button>
       <button class="nav-btn ${state.view === "calendario" ? "active" : ""}" data-action="nav-view" data-view="calendario">📅 Calendario de vencimientos</button>
     </div>
-    ${state.clients.some((c) => (c.iibbCM && c.iibbCM.enabled) || (c.iibbLocal && c.iibbLocal.enabled)) ? `<div class="side-section nav-side">${(() => { const ab = sideIibbAbierto(); return `<button type="button" class="side-label side-toggle" data-action="side-toggle" title="${ab ? "Contraer" : "Desplegar"}"><span>IIBB</span><span>${ab ? "▾" : "▸"}</span></button>`; })()}${sideIibbAbierto() ? `${state.clients.some((c) => c.iibbCM && (c.iibbCM.enabled || listPeriodsWithTax(c.id, "iibbCM").length)) ? `<button class="nav-btn ${state.view === "cm05" ? "active" : ""}" data-action="nav-view" data-view="cm05">📑 CM05 · DDJJ anual</button>` : ""}${state.clients.some((c) => nqnDdjjAplica(c, null) || (c.iibbLocal && c.iibbLocal.enabled)) ? `<button class="nav-btn ${state.view === "nqn" ? "active" : ""}" data-action="nav-view" data-view="nqn">📄 DDJJ anual · Neuquén</button>` : ""}<button class="nav-btn ${state.view === "alic" ? "active" : ""}" data-action="nav-view" data-view="alic">🧮 Actualizar alícuotas</button>` : ""}</div>` : ""}
+    ${state.clients.some((c) => (c.iibbCM && c.iibbCM.enabled) || (c.iibbLocal && c.iibbLocal.enabled)) ? `<div class="side-section nav-side">${(() => { const ab = sideIibbAbierto(); return `<button type="button" class="side-label side-toggle" data-action="side-toggle" title="${ab ? "Contraer" : "Desplegar"}"><span>IIBB</span><span>${ab ? "▾" : "▸"}</span></button>`; })()}${sideIibbAbierto() ? `${state.clients.some((c) => c.iibbCM && (c.iibbCM.enabled || listPeriodsWithTax(c.id, "iibbCM").length)) ? `<button class="nav-btn ${state.view === "cm05" ? "active" : ""}" data-action="nav-view" data-view="cm05">📑 CM05 · DDJJ anual</button>` : ""}${state.clients.some((c) => nqnDdjjAplica(c, null) || (c.iibbLocal && c.iibbLocal.enabled)) ? `<button class="nav-btn ${state.view === "nqn" ? "active" : ""}" data-action="nav-view" data-view="nqn">📄 DDJJ anual · Neuquén</button>` : ""}${state.clients.some(rnSoloCliente) ? `<button class="nav-btn ${state.view === "rntxt" ? "active" : ""}" data-action="nav-view" data-view="rntxt">📤 TXT Río Negro</button>` : ""}<button class="nav-btn ${state.view === "alic" ? "active" : ""}" data-action="nav-view" data-view="alic">🧮 Actualizar alícuotas</button>` : ""}</div>` : ""}
     ${state.clients.some((c) => monoEnabled(c)) ? `<div class="side-section nav-side">${(() => { const ab = sideMonoAbierto(); return `<button type="button" class="side-label side-toggle" data-action="mono-side-toggle" title="${ab ? "Contraer" : "Desplegar"}"><span>Monotributo</span><span>${ab ? "▾" : "▸"}</span></button>${ab ? `<button class="nav-btn ${state.view === "monoVep" ? "active" : ""}" data-action="nav-view" data-view="monoVep">💳 Monotributistas</button><button class="nav-btn ${state.view === "recat" ? "active" : ""}" data-action="nav-view" data-view="recat">🧾 Recategorización</button>` : ""}`; })()}</div>` : ""}
     <div class="side-section nav-side">${(() => { const ab = sideGanAbierto(); return `<button type="button" class="side-label side-toggle" data-action="gan-side-toggle" title="${ab ? "Contraer" : "Desplegar"}"><span>Ganancias</span><span>${ab ? "▾" : "▸"}</span></button>${ab ? `<button class="nav-btn ${state.view === "gan" ? "active" : ""}" data-action="nav-view" data-view="gan">👥 Contribuyentes <span class="chip">${ganContribuyentes().length}</span></button>` : ""}`; })()}</div>
     <div class="side-section nav-side">${(() => { const ab = sideBpAbierto(); return `<button type="button" class="side-label side-toggle" data-action="bp-side-toggle" title="${ab ? "Contraer" : "Desplegar"}"><span>Bienes Personales</span><span>${ab ? "▾" : "▸"}</span></button>${ab ? `<button class="nav-btn ${state.view === "bp" ? "active" : ""}" data-action="nav-view" data-view="bp">👥 Contribuyentes <span class="chip">${bpContribuyentes().length}</span></button>` : ""}`; })()}</div>
@@ -2063,6 +2063,7 @@ function renderMain() {
   if (state.view === "alic") { main.innerHTML = renderAlicView(); return; }
   if (state.view === "cm05") { main.innerHTML = renderCm05View(); return; }
   if (state.view === "nqn") { main.innerHTML = renderNqnView(); return; }
+  if (state.view === "rntxt") { main.innerHTML = renderRnTxtView(); return; }
   const client = currentClient();
   if (!client) {
     main.innerHTML = `
@@ -5175,7 +5176,8 @@ document.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-action]");
   if (!btn) return;
   const a = btn.dataset.action;
-  if (a === "nav-view") { state.view = btn.dataset.view; if (state.view === "gan") { state.ganCli = null; state.sideGan = true; } if (state.view === "bp") { state.bpCli = null; state.sideBp = true; } if (state.view === "soc") state.socCli = null; if (state.view === "ri") state.riCli = null; if (["soc", "ri"].includes(state.view)) state.sideSoc = true; if (state.view === "lc") { state.lcCli = null; state.sideLc = true; } if (["monoVep", "recat"].includes(state.view)) state.sideMono = true; if (["cm05", "nqn", "alic"].includes(state.view)) state.sideIibb = true; render(); }
+  if (a.indexOf("rntxt-") === 0) { rnTxtClick(a, btn); return; }
+  if (a === "nav-view") { state.view = btn.dataset.view; if (state.view === "gan") { state.ganCli = null; state.sideGan = true; } if (state.view === "bp") { state.bpCli = null; state.sideBp = true; } if (state.view === "soc") state.socCli = null; if (state.view === "ri") state.riCli = null; if (["soc", "ri"].includes(state.view)) state.sideSoc = true; if (state.view === "lc") { state.lcCli = null; state.sideLc = true; } if (["monoVep", "recat"].includes(state.view)) state.sideMono = true; if (["cm05", "nqn", "alic", "rntxt"].includes(state.view)) state.sideIibb = true; render(); }
   else if (a === "panel-abrir") {
     state.view = "client"; state.currentClientId = btn.dataset.client;
     state.currentPeriod = btn.dataset.period || state.panelPeriod;
@@ -5256,6 +5258,7 @@ document.addEventListener("click", (e) => {
 document.addEventListener("change", (e) => {
   const t = e.target, a = t.dataset && t.dataset.action;
   if (!a) return;
+  if (a === "rntxt-file") { const fs = Array.from(t.files || []); t.value = ""; rnTxtCargar(fs); return; }
   if (a === "import-compras-file") {
     const file = t.files && t.files[0];
     const { clientid, period } = t.dataset;
@@ -7893,6 +7896,160 @@ function nqnAnioDatos(client, anio) {
   }
   const tot = (k) => round2(meses.reduce((t, x) => t + (x.hay ? num(x[k]) : 0), 0));
   return { meses, porAct: Array.from(porAct.values()), cargados: meses.filter((x) => x.hay).length, base: tot("base"), impuesto: tot("impuesto"), ret: tot("ret"), perc: tot("perc"), rec: tot("rec"), saldo: tot("saldo") };
+}
+// ---------------------------------------------------------------------
+// TXT Río Negro: retenciones, percepciones y recaudaciones bancarias
+// (para clientes con IIBB únicamente en Río Negro). Se carga el Excel que
+// baja del sistema y se arma el TXT que se sube a la plataforma: son las mismas
+// filas, sin el encabezado ni la columna "Razón Social", unidas con ";".
+// ---------------------------------------------------------------------
+const RNTXT_TIPOS = {
+  ret: { orden: 1, label: "Retenciones", cols: 9, campo: "retenciones", base: "RETENCIONES" },
+  retban: { orden: 2, label: "Recaudaciones bancarias", cols: 7, campo: "recaudacionesBancarias", base: "RETENCIONES_BANCARIAS" },
+  per: { orden: 3, label: "Percepciones", cols: 8, campo: "percepciones", base: "PERCEPCIONES" },
+};
+function rnSoloCliente(c) {
+  return !!(c && c.iibbLocal && c.iibbLocal.enabled && !(c.iibbCM && c.iibbCM.enabled) &&
+    normalizeSearch(String(c.iibbLocal.jurisdiccion || "")).replace(/[^a-z]/g, "").indexOf("rionegro") === 0);
+}
+// Número como lo escribe Excel al unir celdas: coma decimal, sin separador de miles, sin ceros de más.
+function rnTxtMonto(n) { return String(Math.round(n * 100) / 100).replace(".", ","); }
+function rnTxtLeer(wb, fname) {
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  if (!ws) return { error: "el archivo no tiene hojas" };
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: true });
+  const nz = (s) => normalizeSearch(String(s == null ? "" : s)).trim();
+  let cuit = "", razon = "", periodo = "", hi = -1;
+  for (let r = 0; r < Math.min(rows.length, 12) && hi < 0; r++) {
+    const row = rows[r];
+    if (nz(row[0]).indexOf("jurisdic") === 0) { hi = r; break; }
+    row.forEach((v) => {
+      const s = String(v == null ? "" : v);
+      let m;
+      if ((m = /CUIT:\s*(\d[\d-]*)/i.exec(s))) cuit = m[1].replace(/\D/g, "");
+      if ((m = /Raz[oó]n Social:\s*(.+)/i.exec(s))) razon = m[1].trim();
+      if ((m = /per[ií]odo:\s*(\d{6})/i.exec(s))) periodo = m[1].slice(0, 4) + "-" + m[1].slice(4);
+    });
+  }
+  if (hi < 0) return { error: "no encontré la fila de títulos (Jurisdicción, CUIT Agente, ...). ¿Es el Excel del sistema?" };
+  const heads = rows[hi].map(nz);
+  let tipo = "";
+  if (heads.some((h) => h === "importe retenido")) tipo = "ret";
+  else if (heads.some((h) => h === "total retenido")) tipo = "retban";
+  else if (heads.some((h) => h === "importe percibido")) tipo = "per";
+  if (!tipo) return { error: "no reconozco el tipo (esperaba Importe Retenido, Total Retenido o Importe Percibido)" };
+  const idx = [];
+  heads.forEach((h, i) => { if (h && h.indexOf("razon social") !== 0) idx.push(i); });
+  if (idx.length !== RNTXT_TIPOS[tipo].cols) return { error: "las columnas no son las esperadas (encontré " + idx.length + " y esperaba " + RNTXT_TIPOS[tipo].cols + ")" };
+  const iLetra = idx.find((i) => heads[i].indexOf("letra") === 0);
+  const iImp = idx[idx.length - 1];
+  const lineas = []; let total = 0, letraFix = 0;
+  for (let r = hi + 1; r < rows.length; r++) {
+    const row = rows[r];
+    if (!/^\d+$/.test(String(row[0] == null ? "" : row[0]).trim())) continue;
+    if (!periodo) { const f = /(\d{2})\/(\d{2})\/(\d{4})/.exec(String(row.join(" "))); if (f) periodo = f[3] + "-" + f[2]; }
+    const imp = typeof row[iImp] === "number" ? row[iImp] : num(row[iImp]);
+    total += imp;
+    const celdas = idx.map((i) => {
+      if (i === iImp) return rnTxtMonto(imp);
+      let v = row[i]; v = v == null ? "" : String(v);
+      // Percepciones: si el comprobante no trae letra se pone siempre "A".
+      if (tipo === "per" && i === iLetra && v.trim() === "") { letraFix++; return "A"; }
+      return v;
+    });
+    lineas.push(celdas.join(";"));
+  }
+  return { fname, tipo, cuit, razon, periodo, lineas, total: Math.round(total * 100) / 100, letraFix };
+}
+function rnTxtCargar(files) {
+  if (!files.length) return;
+  const leer = (f) => new Promise((res) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try { res(Object.assign({ fname: f.name }, rnTxtLeer(XLSX.read(e.target.result, { type: "array" }), f.name))); }
+      catch (err) { res({ fname: f.name, error: "no pude leer el archivo" }); }
+    };
+    reader.onerror = () => res({ fname: f.name, error: "no pude leer el archivo" });
+    reader.readAsArrayBuffer(f);
+  });
+  Promise.all(files.map(leer)).then((rs) => {
+    if (!state.rnTxt) state.rnTxt = [];
+    const errores = [];
+    rs.forEach((it) => {
+      if (it.error) { errores.push(it.fname + ": " + it.error); return; }
+      // Mismo cliente, período y tipo: reemplaza al anterior.
+      state.rnTxt = state.rnTxt.filter((x) => !(x.cuit === it.cuit && x.periodo === it.periodo && x.tipo === it.tipo));
+      state.rnTxt.push(it);
+    });
+    if (errores.length) alert("No pude usar:\n\n" + errores.join("\n"));
+    render();
+  });
+}
+function rnTxtNombre(it) {
+  const c = state.clients.find((x) => String(x.cuit || "").replace(/\D/g, "") === it.cuit);
+  const nom = ((c && c.name) || it.razon || it.cuit || "cliente").replace(/[^A-Za-z0-9ÁÉÍÓÚÑáéíóúñ ]/g, "").trim().replace(/\s+/g, " ");
+  return `${RNTXT_TIPOS[it.tipo].base} - ${nom} - ${it.periodo.replace("-", "")}.txt`;
+}
+function rnTxtBajar(it) {
+  if (!it || !it.lineas.length) return;
+  const txt = it.lineas.join("\r\n") + "\r\n";
+  const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
+  const filename = rnTxtNombre(it);
+  if (state.downloads) state.downloads.save({ filename, data: blob }).then(() => showToast("TXT descargado")).catch((err) => { if (!(err && err.code === "declined")) showToast("No se pudo descargar el TXT"); });
+  else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); }
+}
+function rnTxtClick(a, btn) {
+  const lista = state.rnTxt || [];
+  const key = btn.dataset.key;
+  if (a === "rntxt-bajar") rnTxtBajar(lista.find((x) => x.cuit + "|" + x.periodo + "|" + x.tipo === key));
+  else if (a === "rntxt-todos") lista.filter((x) => x.cuit + "|" + x.periodo === key && x.lineas.length).forEach((x, n) => setTimeout(() => rnTxtBajar(x), n * 500));
+  else if (a === "rntxt-quitar") { state.rnTxt = lista.filter((x) => x.cuit + "|" + x.periodo + "|" + x.tipo !== key); render(); }
+  else if (a === "rntxt-limpiar") { state.rnTxt = []; render(); }
+}
+function renderRnTxtView() {
+  const lista = (state.rnTxt || []).slice();
+  const habilitados = state.clients.filter(rnSoloCliente);
+  const grupos = [];
+  lista.forEach((it) => {
+    const k = it.cuit + "|" + it.periodo;
+    let g = grupos.find((x) => x.k === k);
+    if (!g) { g = { k, cuit: it.cuit, periodo: it.periodo, razon: it.razon, items: [] }; grupos.push(g); }
+    g.items.push(it);
+  });
+  const cards = grupos.map((g) => {
+    const c = state.clients.find((x) => String(x.cuit || "").replace(/\D/g, "") === g.cuit);
+    const aviso = !c ? `No hay ningún cliente cargado con ese CUIT. Igual podés bajar los TXT.`
+      : !rnSoloCliente(c) ? `Este cliente no figura con IIBB únicamente en Río Negro (tiene Convenio Multilateral u otra jurisdicción). Revisá antes de subir los TXT.` : "";
+    const doc = c && g.periodo ? getDoc(c.id, g.periodo) : null, dl = (doc && doc.iibbLocal) || {};
+    const filas = Object.keys(RNTXT_TIPOS).sort((x, y) => RNTXT_TIPOS[x].orden - RNTXT_TIPOS[y].orden).map((t) => {
+      const T = RNTXT_TIPOS[t], it = g.items.find((x) => x.tipo === t), key = escapeHtml(g.k + "|" + t);
+      if (!it) return `<tr><td style="text-align:left;">${T.label}</td><td colspan="4" style="text-align:left;color:var(--muted);">No cargaste este Excel</td></tr>`;
+      let sis = `<span class="hint-sm">—</span>`;
+      if (c) { const cargado = num(dl[T.campo]); sis = Math.abs(cargado - it.total) < 0.01 ? `${fmtMoney(cargado)} <span class="hint-sm" style="color:var(--favor);">✓ coincide</span>` : `${fmtMoney(cargado)} <span class="hint-sm u-urg">≠ difiere ${fmtMoney(it.total - cargado)}</span>`; }
+      const extra = it.letraFix ? `<div class="hint-sm">${it.letraFix} sin letra → se puso "A"</div>` : "";
+      return `<tr><td style="text-align:left;"><b>${T.label}</b><div class="hint-sm">${escapeHtml(it.fname)}</div>${extra}</td>
+        <td class="num">${it.lineas.length}</td><td class="num">${fmtMoney(it.total)}</td><td class="num">${sis}</td>
+        <td style="text-align:center;white-space:nowrap;">${it.lineas.length ? `<button type="button" class="btn btn-sm btn-accent" data-action="rntxt-bajar" data-key="${key}">⬇ TXT</button>` : `<span class="hint-sm">Sin movimientos</span>`} <button type="button" class="btn btn-sm" data-action="rntxt-quitar" data-key="${key}" title="Quitar este Excel">✕</button></td></tr>`;
+    }).join("");
+    const nTxt = g.items.filter((x) => x.lineas.length).length;
+    return `<div class="card"><div class="card-head"><h3>${escapeHtml(c ? c.name : g.razon || g.cuit)}</h3><span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="hint">CUIT ${escapeHtml(g.cuit)} · ${g.periodo ? periodLabel(g.periodo) : "período sin identificar"}</span>${nTxt > 1 ? `<button type="button" class="btn btn-sm btn-accent" data-action="rntxt-todos" data-key="${escapeHtml(g.k)}">⬇ Descargar los ${nTxt} TXT</button>` : ""}</span></div>
+      <div class="card-body">${aviso ? `<div class="hint-sm u-urg" style="margin-bottom:8px;">⚠ ${aviso}</div>` : ""}
+      <div class="table-scroll"><table style="min-width:0;width:100%;"><tr><th style="text-align:left;">Archivo</th><th>Líneas</th><th>Total</th><th>Cargado en IIBB Local</th><th></th></tr>${filas}</table></div></div></div>`;
+  }).join("");
+  const vacio = `<div class="card"><div class="card-body">
+      <p style="margin:0 0 8px;"><b>Cómo se usa</b></p>
+      <ol style="margin:0 0 10px 18px;padding:0;line-height:1.7;">
+        <li>Bajá del sistema los Excel del período (retenciones, recaudaciones bancarias y percepciones).</li>
+        <li>Cargalos acá, todos juntos o de a uno. El sistema reconoce solo el cliente (por el CUIT) y el período.</li>
+        <li>Descargá los TXT y subilos a la plataforma.</li>
+      </ol>
+      <p class="hint-sm" style="margin:0;">Las percepciones sin letra de comprobante salen con "A". Si cargás un Excel de nuevo, reemplaza al anterior.</p></div></div>`;
+  return `
+    <div class="topbar"><div class="client-title"><h1>TXT Río Negro</h1><div class="meta"><span>Retenciones · Recaudaciones bancarias · Percepciones</span><span>·</span><span>${habilitados.length} cliente${habilitados.length === 1 ? "" : "s"} con IIBB solo en Río Negro</span></div></div>
+      <div class="topbar-actions">${lista.length ? `<button type="button" class="btn" data-action="rntxt-limpiar">Limpiar</button>` : ""}<label class="btn btn-accent" style="cursor:pointer;">📂 Cargar Excel del sistema<input type="file" accept=".xls,.xlsx" multiple style="display:none;" data-action="rntxt-file"></label></div></div>
+    <div style="display:flex;flex-direction:column;gap:16px;">${cards || vacio}
+      <p class="foot-note">El TXT lleva las mismas filas del Excel, sin el encabezado ni la columna Razón Social, con las columnas separadas por “;” y los importes con coma decimal.</p>
+    </div>`;
 }
 function renderNqnView() {
   const hoyY = periodYear(todayPeriod()), y0 = Number(MIN_PERIOD.slice(0, 4));
