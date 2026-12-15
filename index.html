@@ -4672,6 +4672,7 @@ const pdfFecha = (d, m, y) => `${d}/${m}/${y}`;
 function pdfParseLibro(pages) {
   const out = { formato: "libro", empresa: "", desde: null, hasta: null, raw: [], foot: { credito: { rates: {}, nal: null }, debito: { rates: {}, nal: null }, ni: null, reg: [] }, certs: {}, problemas: [] };
   let cur = null, sec = null, cert = false;
+  let colNeto = null; // borde derecho de la columna "Neto Grav." (se toma del encabezado de cada hoja)
   const money = (t) => PDF_RE_ARG.test(t.s);
   const mval = (t) => pdfNumArg(t.s);
   const finish = () => { if (cur) { out.raw.push(cur); cur = null; } };
@@ -4688,6 +4689,16 @@ function pdfParseLibro(pages) {
     }
     const ms = toks.filter(money).map(mval);
     if (!ms.length) return false;
+    // Importe que cae en la columna "Neto Grav." pero sin alícuota ni IVA impresos (p. ej. obra social / prepaga):
+    // el libro lo toma como gravado al 0%. No es Factura C ni NI/NR (esos van en la columna "NIns,NRes,Ex,Mon,Ncat").
+    if (esPrimera && colNeto != null && cur.lines.length === 0 && cur.total == null && !cur.sinPct) {
+      const mt = toks.filter(money), p0 = mt[0];
+      if (p0 && Math.abs((p0.x + (p0.w || 0)) - colNeto) <= 25) {
+        cur.lines.push({ pct: 0, neto: mval(p0), iva: 0 });
+        cur.total = mval(mt[mt.length - 1]);
+        return true;
+      }
+    }
     if (cur.lines.length === 0 && cur.total == null && !cur.sinPct) {
       cur.sinPct = true;
       cur.exe += ms[0];
@@ -4703,6 +4714,7 @@ function pdfParseLibro(pages) {
       let m;
       if (/Hoja Nro:/i.test(txt)) { if (!out.empresa) out.empresa = txt.replace(/\s*Hoja Nro:.*$/i, "").trim(); return; }
       // Encabezado que se repite en cada hoja: no es parte del comprobante anterior
+      if (/NIns,NRes/i.test(txt)) { const g = toks.find((t) => /(^|\s)Grav\.$/.test(t.s)); if (g) colNeto = g.x + (g.w || 0); }
       if (/^(Punto de registraci|Domicilio:|Libro IVA Compras|Fecha\s+Comprobante|No Grav\/Ex)/i.test(txt)) return;
       if ((m = txt.match(/Desde el:\s*(\d{2})\/(\d{2})\/(\d{4})/))) {
         out.desde = { d: +m[1], m: +m[2], y: +m[3] };
@@ -4770,7 +4782,12 @@ function pdfParseLibro(pages) {
           cur.nog += mval(nx); i++; hizo = true;
           if (cur.exeSuelto) { cur.exe = 0; cur.exeSuelto = false; }
         }
-        else if (/^Exen(to)?\.?$/i.test(t.s) && nx && money(nx)) { cur.exen = (cur.exen || 0) + mval(nx); i++; hizo = true; }
+        else if (/^Exen(to)?\.?$/i.test(t.s) && nx && money(nx)) {
+          cur.exen = (cur.exen || 0) + mval(nx); i++; hizo = true;
+          // Si la fila del comprobante traía un solo importe (el total) y después viene "Exen", ese importe era el total
+          // del comprobante (exento + percepciones), no una operación de "NI / NR / Monotributo": no va a "no genera crédito fiscal".
+          if (cur.exeSuelto) { cur.exe = 0; cur.exeSuelto = false; }
+        }
         // "NOGR" = No gravado (el libro lo imprime como código en la columna No Grav/Ex): no es una percepción
         else if (/^NOGR$/.test(t.s) && nx && money(nx)) {
           cur.nog += mval(nx); i++; hizo = true;
