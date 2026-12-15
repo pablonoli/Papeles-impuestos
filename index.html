@@ -5613,10 +5613,10 @@ document.addEventListener("click", (e) => {
   else if (action === "pdf-scope") { state.pdfScope = btn.dataset.scope; openPdfPreviewModal(currentClient(), btn.dataset.scope); }
   else if (action === "pdf-print") { window.print(); }
   else if (action === "add-activity") { mutateClient(currentClient().id, (c) => c.iibbCM.activities.push({ code: "", desc: "" })); render(); }
-  else if (action === "remove-activity") { const idx = Number(btn.dataset.idx); mutateClient(currentClient().id, (c) => c.iibbCM.activities.splice(idx, 1)); render(); }
+  else if (action === "remove-activity") { abrirQuitarActividad("iibbCM", Number(btn.dataset.idx)); }
   else if (action === "add-activity-local") { mutateClient(currentClient().id, (c) => c.iibbLocal.activities.push({ code: "", desc: "", alicuota: 0 })); render(); }
-  else if (action === "remove-activity-local") { const idx = Number(btn.dataset.idx); mutateClient(currentClient().id, (c) => c.iibbLocal.activities.splice(idx, 1)); render(); }
-  else if (action === "remove-activity-iva") { const idx = Number(btn.dataset.idx); mutateClient(currentClient().id, (c) => c.iva.activities.splice(idx, 1)); render(); }
+  else if (action === "remove-activity-local") { abrirQuitarActividad("iibbLocal", Number(btn.dataset.idx)); }
+  else if (action === "remove-activity-iva") { abrirQuitarActividad("iva", Number(btn.dataset.idx)); }
   else if (action === "add-pv-iva") { mutateClient(currentClient().id, (c) => { if (!c.iva.puntosVenta) c.iva.puntosVenta = []; c.iva.puntosVenta.push({ puntoVenta: "", code: "", alicuota: "21" }); }); render(); }
   else if (action === "remove-pv-iva") { const idx = Number(btn.dataset.idx); mutateClient(currentClient().id, (c) => c.iva.puntosVenta.splice(idx, 1)); render(); }
   else if (action === "open-activity-picker-local") { openActivityPickerModal("iibbLocal"); }
@@ -6148,6 +6148,11 @@ document.getElementById("modal-root").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-action]");
   if (!btn) return;
   if (btn.dataset.action === "close-modal") document.getElementById("modal-root").innerHTML = "";
+  else if (btn.dataset.action === "act-quitar-pasar") confirmarQuitarActividad(btn.dataset.regimen, Number(btn.dataset.idx), true);
+  else if (btn.dataset.action === "act-quitar-descartar") {
+    const rg = btn.dataset.regimen, ix = Number(btn.dataset.idx);
+    appConfirm("Se van a borrar los importes cargados en esa actividad en todos los períodos. No se puede deshacer. ¿Seguimos?", { ok: "Quitar y borrar", danger: true }).then((ok) => { if (ok) confirmarQuitarActividad(rg, ix, false); });
+  }
   else if (btn.dataset.action === "confirm-add-client") {
     const name = document.getElementById("new-client-name").value.trim();
     const cuit = document.getElementById("new-client-cuit").value.trim();
@@ -6759,6 +6764,126 @@ function renderFormulario2083Modal(clientId, period) {
       </div>
     </div>`;
   wireModalBackdropClose();
+}
+
+// ---------------------------------------------------------------------
+// Quitar una actividad pasando lo ya cargado a otra (en TODOS los períodos)
+// ---------------------------------------------------------------------
+const ACT_REGIMENES = {
+  iva: { nombre: "IVA", cfg: (c) => c.iva, contenedores: ["iva.porActividad"] },
+  iibbLocal: { nombre: "IIBB Local", cfg: (c) => c.iibbLocal, contenedores: ["iibbLocal.actividades", "iibbLocal.actividadesIva"] },
+  iibbCM: { nombre: "IIBB Convenio Multilateral", cfg: (c) => c.iibbCM, contenedores: ["iibbCM.actividades"] },
+};
+const ACT_CAMPOS_TEXTO = new Set(["exentoFund", "alicuotaAvisoDescartado"]);
+function actSumar(dst, src) {
+  Object.keys(src || {}).forEach((k) => {
+    const s = src[k], d = dst[k];
+    if (s && typeof s === "object") { if (!d || typeof d !== "object") dst[k] = {}; actSumar(dst[k], s); }
+    else if (ACT_CAMPOS_TEXTO.has(k)) { if (d == null || d === "" || d === false) dst[k] = s; }
+    else dst[k] = round2(num(d) + num(s));
+  });
+}
+function actHayDatos(o) {
+  if (o == null) return false;
+  if (typeof o === "object") return Object.keys(o).some((k) => !ACT_CAMPOS_TEXTO.has(k) && actHayDatos(o[k]));
+  return num(o) !== 0;
+}
+// Cuántos períodos tienen importes cargados en esa actividad (y cuántos puntos de venta la usan).
+function actInfo(clientId, regimen, code) {
+  const R = ACT_REGIMENES[regimen], client = getClient(clientId);
+  const per = [];
+  Object.keys(state.periods[clientId] || {}).forEach((p) => {
+    const doc = state.periods[clientId][p];
+    if (R.contenedores.some((path) => { const o = getDeep(doc, path, null); return o && typeof o === "object" && o[code] != null && actHayDatos(o[code]); })) per.push(p);
+  });
+  const pv = regimen === "iva" ? ((client && client.iva.puntosVenta) || []).filter((x) => x.code === code).length : 0;
+  return { periodos: per.sort(), pv };
+}
+// Pasa lo cargado de la actividad "from" a "to" (o lo descarta si to es null) en todos los períodos.
+function actMigrar(clientId, regimen, from, to) {
+  const R = ACT_REGIMENES[regimen];
+  const movidos = [];
+  Object.keys(state.periods[clientId] || {}).forEach((p) => {
+    const doc = state.periods[clientId][p];
+    const tiene = R.contenedores.some((path) => { const o = getDeep(doc, path, null); return o && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, from); });
+    if (!tiene) return;
+    touchDoc(clientId, p, (d) => {
+      R.contenedores.forEach((path) => {
+        const o = getDeep(d, path, null);
+        if (!o || typeof o !== "object" || !Object.prototype.hasOwnProperty.call(o, from)) return;
+        const v = o[from];
+        if (to) {
+          if (v && typeof v === "object") { if (!o[to] || typeof o[to] !== "object") o[to] = {}; actSumar(o[to], v); }
+          else o[to] = round2(num(o[to]) + num(v));
+        }
+        delete o[from];
+      });
+    });
+    movidos.push(p);
+  });
+  if (regimen === "iva") {
+    mutateClient(clientId, (c) => (c.iva.puntosVenta || []).forEach((x) => { if (x.code === from) x.code = to || ""; }));
+    // Lo que se pasó a otra actividad se vuelve a trasladar a IIBB (igual que cuando se carga a mano).
+    if (to) movidos.forEach((p) => syncVentasNetasFromIvaActividad(clientId, p, `iva.porActividad.${to}`));
+  } else if (to) {
+    // En IIBB el importe de cada actividad sale de las ventas netas de IVA de esa misma actividad: si ya hay datos de IVA,
+    // se vuelve a tomar de ahí (así no se suma dos veces lo mismo); si no hay, queda la suma de lo cargado a mano.
+    movidos.forEach((p) => {
+      const pa = getDeep(getDoc(clientId, p), `iva.porActividad.${to}`, null);
+      if (pa && actHayDatos(pa)) syncVentasNetasFromIvaActividad(clientId, p, `iva.porActividad.${to}`);
+    });
+  }
+  return movidos;
+}
+function quitarActividadCfg(regimen, idx) {
+  mutateClient(currentClient().id, (c) => ACT_REGIMENES[regimen].cfg(c).activities.splice(idx, 1));
+  render();
+}
+function abrirQuitarActividad(regimen, idx) {
+  const c = currentClient(), R = ACT_REGIMENES[regimen];
+  if (!c || !R) return;
+  const a = R.cfg(c).activities[idx];
+  if (!a) return;
+  const info = a.code ? actInfo(c.id, regimen, a.code) : { periodos: [], pv: 0 };
+  if (!info.periodos.length && !info.pv) { quitarActividadCfg(regimen, idx); return; }
+  const otras = R.cfg(c).activities.filter((x, i) => i !== idx && x.code && x.code !== a.code);
+  const partes = [];
+  if (info.periodos.length) partes.push(`tiene importes cargados en <b>${info.periodos.length} período${info.periodos.length === 1 ? "" : "s"}</b>`);
+  if (info.pv) partes.push(`la usa${info.pv === 1 ? "" : "n"} <b>${info.pv} punto${info.pv === 1 ? "" : "s"} de venta</b>`);
+  document.getElementById("modal-root").innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal" style="max-width:520px;">
+        <div class="modal-head"><h3>Quitar actividad ${escapeHtml(a.code)} (${R.nombre})</h3><button class="btn btn-ghost" data-action="close-modal">✕</button></div>
+        <div class="modal-body">
+          <p style="margin:0;line-height:1.5;"><b>${escapeHtml(a.code)}</b>${a.desc ? " — " + escapeHtml(a.desc) : ""}: ${partes.join(" y ")}.</p>
+          ${otras.length ? `
+          <div class="field"><label>Pasar todo lo cargado (todos los períodos${regimen === "iva" ? " y puntos de venta" : ""}) a:</label>
+            <select id="act-quitar-dest" style="width:100%;">${otras.map((x) => `<option value="${escapeHtml(x.code)}">${escapeHtml(x.code)} — ${escapeHtml(x.desc || "")}</option>`).join("")}</select>
+          </div>
+          <p class="hint-sm" style="margin:0;">Los importes se suman a los que esa actividad ya tenga en cada período.</p>` : `<p class="hint-sm" style="margin:0;color:var(--diff);">No hay otra actividad cargada a la que pasar lo cargado. Agregá primero la actividad correcta con "+ Agregar actividad".</p>`}
+        </div>
+        <div class="modal-foot">
+          <button class="btn" data-action="close-modal">Cancelar</button>
+          <button class="btn btn-danger" data-action="act-quitar-descartar" data-regimen="${regimen}" data-idx="${idx}">Quitar y perder lo cargado</button>
+          ${otras.length ? `<button class="btn btn-accent" data-action="act-quitar-pasar" data-regimen="${regimen}" data-idx="${idx}">Pasar y quitar</button>` : ""}
+        </div>
+      </div>
+    </div>`;
+  wireModalBackdropClose();
+}
+function confirmarQuitarActividad(regimen, idx, pasar) {
+  const c = currentClient(), R = ACT_REGIMENES[regimen];
+  const a = c && R.cfg(c).activities[idx];
+  if (!a) return;
+  const code = a.code;
+  let to = null;
+  if (pasar) { const sel = document.getElementById("act-quitar-dest"); to = sel ? sel.value : null; if (!to) return; }
+  const movidos = code ? actMigrar(c.id, regimen, code, to) : [];
+  // Después de migrar, la posición de la actividad pudo no cambiar: se vuelve a buscar por código.
+  mutateClient(c.id, (cl) => { const arr = R.cfg(cl).activities; const i = arr.findIndex((x) => x.code === code); if (i >= 0) arr.splice(i, 1); });
+  document.getElementById("modal-root").innerHTML = "";
+  render();
+  showToast(to ? `Listo: lo de ${code} pasó a ${to} (${movidos.length} período${movidos.length === 1 ? "" : "s"})` : `Actividad ${code} quitada`);
 }
 
 function openActivityPickerModal(target) {
