@@ -361,6 +361,7 @@
   .ayuda-pop .ap-texto{ margin-top:10px; padding-top:10px; border-top:1px solid var(--border); white-space:pre-wrap; font-size:11.5px; color:var(--muted); }
   .ayuda-pop .ap-texto b{ color:inherit; }
   .field .hint-sm{ font-size:10.5px; color:var(--muted-soft); }
+  .rntxt .hint-sm{ font-size:12px; color:var(--muted); line-height:1.4; }
   .switch-row{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 0; border-bottom:1px solid var(--border); }
   .switch-row:last-child{ border-bottom:none; }
   .switch-row .st{ display:flex; flex-direction:column; gap:2px; }
@@ -8006,9 +8007,28 @@ function rnTxtBajar(it) {
   if (state.downloads) state.downloads.save({ filename, data: blob }).then(() => showToast("TXT descargado")).catch((err) => { if (!(err && err.code === "declined")) showToast("No se pudo descargar el TXT"); });
   else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); }
 }
+// Confirmar: escribe los totales de los Excel cargados en los campos "(s/Sistema)" de IIBB Local del período.
+async function rnTxtConfirmar(k) {
+  const its = (state.rnTxt || []).filter((x) => x.cuit + "|" + x.periodo === k);
+  if (!its.length) return;
+  const c = state.clients.find((x) => String(x.cuit || "").replace(/\D/g, "") === its[0].cuit), per = its[0].periodo;
+  if (!c || !c.iibbLocal || !c.iibbLocal.enabled || !per) return;
+  const doc = getDoc(c.id, per), dl = (doc && doc.iibbLocal) || {};
+  const cambios = its.map((it) => {
+    const T = RNTXT_TIPOS[it.tipo], actual = num(dl[T.campo]);
+    return { T, total: it.total, actual, pisa: Math.abs(actual) >= 0.01 };
+  }).filter((x) => Math.abs(x.total - x.actual) >= 0.01);
+  if (!cambios.length) { showToast("Ya estaba todo cargado"); return; }
+  const pisan = cambios.filter((x) => x.pisa);
+  if (pisan.length && !(await appConfirm("Ya hay importes cargados que se van a reemplazar: " + pisan.map((x) => `${x.T.label} (hoy ${fmtMoneyRaw(x.actual)}, pasa a ${fmtMoneyRaw(x.total)})`).join("; ") + ".", { ok: "Reemplazar" }))) return;
+  cambios.forEach((x) => touchDoc(c.id, per, (d) => setDeep(d, "iibbLocal." + x.T.campo, fmtMoneyRaw(x.total))));
+  render();
+  showToast("Importes cargados en IIBB Local de " + periodLabel(per));
+}
 function rnTxtClick(a, btn) {
   const lista = state.rnTxt || [];
   const key = btn.dataset.key;
+  if (a === "rntxt-confirmar") { rnTxtConfirmar(key); return; }
   if (a === "rntxt-bajar") rnTxtBajar(lista.find((x) => x.cuit + "|" + x.periodo + "|" + x.tipo === key));
   else if (a === "rntxt-todos") lista.filter((x) => x.cuit + "|" + x.periodo === key && x.lineas.length).forEach((x, n) => setTimeout(() => rnTxtBajar(x), n * 500));
   else if (a === "rntxt-quitar") { state.rnTxt = lista.filter((x) => x.cuit + "|" + x.periodo + "|" + x.tipo !== key); render(); }
@@ -8040,9 +8060,15 @@ function renderRnTxtView() {
         <td style="text-align:center;white-space:nowrap;">${it.lineas.length ? `<button type="button" class="btn btn-sm btn-accent" data-action="rntxt-bajar" data-key="${key}">⬇ TXT</button>` : `<span class="hint-sm">Sin movimientos</span>`} <button type="button" class="btn btn-sm" data-action="rntxt-quitar" data-key="${key}" title="Quitar este Excel">✕</button></td></tr>`;
     }).join("");
     const nTxt = g.items.filter((x) => x.lineas.length).length;
+    const puede = c && c.iibbLocal && c.iibbLocal.enabled && g.periodo;
+    const pendientes = puede ? g.items.filter((it) => Math.abs(it.total - num(dl[RNTXT_TIPOS[it.tipo].campo])) >= 0.01).length : 0;
+    const confirmar = !puede ? "" : pendientes
+      ? `<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:12px;"><button type="button" class="btn btn-accent" data-action="rntxt-confirmar" data-key="${escapeHtml(g.k)}">✔ Confirmar y cargar los importes en IIBB Local</button><span class="hint-sm">Se escriben en los campos “(s/Sistema)” de ${periodLabel(g.periodo)}: ${g.items.map((it) => RNTXT_TIPOS[it.tipo].label.toLowerCase()).join(", ")}.</span></div>`
+      : `<div class="hint-sm" style="margin-top:12px;color:var(--favor);">✓ Los importes ya están cargados en IIBB Local de ${periodLabel(g.periodo)}.</div>`;
     return `<div class="card"><div class="card-head"><h3>${escapeHtml(c ? c.name : g.razon || g.cuit)}</h3><span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="hint">CUIT ${escapeHtml(g.cuit)} · ${g.periodo ? periodLabel(g.periodo) : "período sin identificar"}</span>${nTxt > 1 ? `<button type="button" class="btn btn-sm btn-accent" data-action="rntxt-todos" data-key="${escapeHtml(g.k)}">⬇ Descargar los ${nTxt} TXT</button>` : ""}</span></div>
       <div class="card-body">${aviso ? `<div class="hint-sm u-urg" style="margin-bottom:8px;">⚠ ${aviso}</div>` : ""}
-      <div class="table-scroll"><table style="min-width:0;width:100%;"><tr><th style="text-align:left;">Archivo</th><th>Líneas</th><th>Total</th><th>Cargado en IIBB Local</th><th></th></tr>${filas}</table></div></div></div>`;
+      <div class="table-scroll"><table style="min-width:0;width:100%;"><tr><th style="text-align:left;">Archivo</th><th>Líneas</th><th>Total</th><th>Cargado en IIBB Local</th><th></th></tr>${filas}</table></div>
+      ${confirmar}</div></div>`;
   }).join("");
   const vacio = `<div class="card"><div class="card-body">
       <p style="margin:0 0 8px;"><b>Cómo se usa</b></p>
@@ -8055,7 +8081,7 @@ function renderRnTxtView() {
   return `
     <div class="topbar"><div class="client-title"><h1>TXT Río Negro</h1><div class="meta"><span>Retenciones · Recaudaciones bancarias · Percepciones</span><span>·</span><span>${habilitados.length} cliente${habilitados.length === 1 ? "" : "s"} con IIBB solo en Río Negro</span></div></div>
       <div class="topbar-actions">${lista.length ? `<button type="button" class="btn" data-action="rntxt-limpiar">Limpiar</button>` : ""}<label class="btn btn-accent" style="cursor:pointer;">📂 Cargar Excel del sistema<input type="file" accept=".xls,.xlsx" multiple style="display:none;" data-action="rntxt-file"></label></div></div>
-    <div style="display:flex;flex-direction:column;gap:16px;">${cards || vacio}
+    <div class="rntxt" style="display:flex;flex-direction:column;gap:16px;">${cards || vacio}
       <p class="foot-note">El TXT lleva las mismas filas del Excel, sin el encabezado ni la columna Razón Social, con las columnas separadas por “;” y los importes con coma decimal.</p>
     </div>`;
 }
