@@ -5259,6 +5259,7 @@ document.addEventListener("click", (e) => {
 document.addEventListener("change", (e) => {
   const t = e.target, a = t.dataset && t.dataset.action;
   if (!a) return;
+  if (a === "rntxt-inicio") { const v = parseInt(String(t.value).replace(/\D/g, ""), 10); state.rnInicio = state.rnInicio || {}; if (isNaN(v)) delete state.rnInicio[t.dataset.key]; else state.rnInicio[t.dataset.key] = v; render(); return; }
   if (a === "rntxt-file") { const fs = Array.from(t.files || []); t.value = ""; rnTxtCargar(fs); return; }
   if (a === "import-compras-file") {
     const file = t.files && t.files[0];
@@ -7944,7 +7945,11 @@ function rnTxtLeer(wb, fname) {
   if (idx.length !== RNTXT_TIPOS[tipo].cols) return { error: "las columnas no son las esperadas (encontré " + idx.length + " y esperaba " + RNTXT_TIPOS[tipo].cols + ")" };
   const iLetra = idx.find((i) => heads[i].indexOf("letra") === 0);
   const iImp = idx[idx.length - 1];
-  const lineas = []; let total = 0, letraFix = 0, unif = 0;
+  const iComp = idx.find((i) => heads[i].indexOf("nro") === 0 && heads[i].indexOf("comprobante") >= 0);
+  const iAg = idx.find((i) => heads[i].indexOf("cuit") === 0);
+  const iRaz = heads.findIndex((h) => h.indexOf("razon social") === 0);
+  const posComp = iComp == null ? -1 : idx.indexOf(iComp);
+  const lineas = [], ceros = []; let total = 0, letraFix = 0, unif = 0, anchoComp = 0;
   const vistos = {}, filas = [];
   for (let r = hi + 1; r < rows.length; r++) {
     const row = rows[r];
@@ -7963,12 +7968,19 @@ function rnTxtLeer(wb, fname) {
     // porque la plataforma las toma duplicadas.
     const clave = tipo === "per" ? celdas.slice(0, -1).join(";") : "";
     if (clave && vistos[clave] != null) { const o = vistos[clave]; o.imp = Math.round((o.imp + imp) * 100) / 100; unif++; continue; }
-    const o = { celdas, imp };
+    const o = { celdas, imp, ag: iAg == null ? "" : String(row[iAg]).replace(/\D/g, ""), nom: iRaz < 0 ? "" : String(row[iRaz] == null ? "" : row[iRaz]).trim() };
+    // Percepciones con comprobante 0 (el sistema a veces lo trae así): se numeran después, de corrido.
+    o.cero = tipo === "per" && posComp >= 0 && /^0+$/.test(String(celdas[posComp]).trim());
+    if (o.cero) anchoComp = String(celdas[posComp]).length;
     if (clave) vistos[clave] = o;
     filas.push(o);
   }
-  filas.forEach((o) => { o.celdas[o.celdas.length - 1] = rnTxtMonto(o.imp); lineas.push(o.celdas.join(";")); });
-  return { fname, tipo, cuit, razon, periodo, lineas, total: Math.round(total * 100) / 100, letraFix, unif };
+  filas.forEach((o) => {
+    o.celdas[o.celdas.length - 1] = rnTxtMonto(o.imp);
+    if (o.cero) ceros.push({ i: lineas.length, ag: o.ag, nom: o.nom });
+    lineas.push(o.celdas.join(";"));
+  });
+  return { fname, tipo, cuit, razon, periodo, lineas, total: Math.round(total * 100) / 100, letraFix, unif, ceros, posComp, anchoComp };
 }
 function rnTxtCargar(files) {
   if (!files.length) return;
@@ -7994,6 +8006,60 @@ function rnTxtCargar(files) {
     render();
   });
 }
+// ---- Comprobantes en 0: se numeran de corrido (47 → 48 → 49 ...) por cliente y agente ----
+function rnTxtCliente(it) { return state.clients.find((x) => String(x.cuit || "").replace(/\D/g, "") === it.cuit); }
+function rnTxtAgentes(it) {
+  const m = {};
+  (it.ceros || []).forEach((z) => { (m[z.ag] = m[z.ag] || { ag: z.ag, nom: z.nom, n: 0 }).n++; });
+  return Object.keys(m).map((k) => m[k]);
+}
+// Primer número a usar este mes: el que se escribió a mano, el ya usado este mes, o el siguiente al último de meses anteriores.
+function rnTxtInicio(it, ag) {
+  const man = state.rnInicio && state.rnInicio[it.cuit + "|" + it.periodo + "|" + ag];
+  if (man != null) return man;
+  const c = rnTxtCliente(it), h = c && c.iibbLocal && c.iibbLocal.rnCorrel && c.iibbLocal.rnCorrel[ag];
+  if (!h) return null;
+  if (h[it.periodo]) return h[it.periodo].desde;
+  let mx = null;
+  Object.keys(h).forEach((p) => { if (p < it.periodo && (mx == null || h[p].hasta > mx)) mx = h[p].hasta; });
+  return mx == null ? null : mx + 1;
+}
+function rnTxtLineas(it) {
+  if (!(it.ceros && it.ceros.length)) return it.lineas;
+  const out = it.lineas.slice(), sig = {};
+  for (const z of it.ceros) {
+    const ini = rnTxtInicio(it, z.ag);
+    if (ini == null) return null;
+    const n = (sig[z.ag] = sig[z.ag] == null ? ini : sig[z.ag] + 1);
+    const p = out[z.i].split(";");
+    p[it.posComp] = String(n).padStart(it.anchoComp, "0");
+    out[z.i] = p.join(";");
+  }
+  return out;
+}
+// Al bajar el TXT se recuerda el rango usado, para que el mes siguiente siga desde ahí.
+function rnTxtGuardar(it) {
+  const c = rnTxtCliente(it);
+  if (!c || !c.iibbLocal) return;
+  rnTxtAgentes(it).forEach((a) => {
+    const ini = rnTxtInicio(it, a.ag);
+    if (ini == null) return;
+    mutateClient(c.id, (cl) => {
+      cl.iibbLocal.rnCorrel = cl.iibbLocal.rnCorrel || {};
+      cl.iibbLocal.rnCorrel[a.ag] = cl.iibbLocal.rnCorrel[a.ag] || {};
+      cl.iibbLocal.rnCorrel[a.ag][it.periodo] = { desde: ini, hasta: ini + a.n - 1 };
+    });
+  });
+}
+function rnTxtCerosHtml(it) {
+  return rnTxtAgentes(it).map((a) => {
+    const ini = rnTxtInicio(it, a.ag), key = escapeHtml(it.cuit + "|" + it.periodo + "|" + a.ag);
+    const rango = ini == null ? `<b style="color:#b45309;">Poné el primer número: el siguiente al último que cargaste.</b>` : `Quedan del <b>${ini}</b> al <b>${ini + a.n - 1}</b>.`;
+    return `<div style="margin-bottom:10px;padding:8px 10px;border:1px solid rgba(245,158,11,.55);background:rgba(245,158,11,.10);border-radius:8px;">
+      <div>⚠ En percepciones hay <b>${a.n}</b> línea${a.n === 1 ? "" : "s"} del agente CUIT ${escapeHtml(a.ag)}${a.nom ? " (" + escapeHtml(a.nom) + ")" : ""} con <b>comprobante 0</b>. Se numeran de corrido para que la plataforma no las tome duplicadas.</div>
+      <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">Primer número de este mes: <input type="text" inputmode="numeric" data-action="rntxt-inicio" data-key="${key}" value="${ini == null ? "" : ini}" style="width:90px;text-align:right;"> <span>${rango}</span></div></div>`;
+  }).join("");
+}
 function rnTxtNombre(it) {
   const c = state.clients.find((x) => String(x.cuit || "").replace(/\D/g, "") === it.cuit);
   const nom = ((c && c.name) || it.razon || it.cuit || "cliente").replace(/[^A-Za-z0-9ÁÉÍÓÚÑáéíóúñ ]/g, "").trim().replace(/\s+/g, " ");
@@ -8001,7 +8067,10 @@ function rnTxtNombre(it) {
 }
 function rnTxtBajar(it) {
   if (!it || !it.lineas.length) return;
-  const txt = it.lineas.join("\r\n") + "\r\n";
+  const lineas = rnTxtLineas(it);
+  if (!lineas) { showToast("Falta el primer número de las líneas con comprobante 0"); return; }
+  rnTxtGuardar(it);
+  const txt = lineas.join("\r\n") + "\r\n";
   const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
   const filename = rnTxtNombre(it);
   if (state.downloads) state.downloads.save({ filename, data: blob }).then(() => showToast("TXT descargado")).catch((err) => { if (!(err && err.code === "declined")) showToast("No se pudo descargar el TXT"); });
@@ -8067,6 +8136,7 @@ function renderRnTxtView() {
       : `<div class="hint-sm" style="margin-top:12px;color:var(--favor);">✓ Los importes ya están cargados en IIBB Local de ${periodLabel(g.periodo)}.</div>`;
     return `<div class="card"><div class="card-head"><h3>${escapeHtml(c ? c.name : g.razon || g.cuit)}</h3><span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="hint">CUIT ${escapeHtml(g.cuit)} · ${g.periodo ? periodLabel(g.periodo) : "período sin identificar"}</span>${nTxt > 1 ? `<button type="button" class="btn btn-sm btn-accent" data-action="rntxt-todos" data-key="${escapeHtml(g.k)}">⬇ Descargar los ${nTxt} TXT</button>` : ""}</span></div>
       <div class="card-body">${aviso ? `<div class="hint-sm u-urg" style="margin-bottom:8px;">⚠ ${aviso}</div>` : ""}
+      ${g.items.map(rnTxtCerosHtml).join("")}
       <div class="table-scroll"><table style="min-width:0;width:100%;"><tr><th style="text-align:left;">Archivo</th><th>Líneas</th><th>Total</th><th>Cargado en IIBB Local</th><th></th></tr>${filas}</table></div>
       ${confirmar}</div></div>`;
   }).join("");
