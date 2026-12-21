@@ -6713,6 +6713,19 @@ function refreshProrrateoModal(clientId, period) {
   renderMain();
 }
 
+// Crédito fiscal de "Operaciones de Compra" tal como va en el F.2083 / Libro de IVA Digital:
+// SIN prorratear (el prorrateo por ventas exentas se aplica recién en la DDJJ).
+// Con prorrateo activado el "calculado" ya viene multiplicado por el coeficiente,
+// por eso se recalcula neto x alícuota; sin prorrateo se mantiene portal o calculado.
+function f2083CreditoCompras(r) {
+  return round2(r.creditoBrackets.reduce((s, b) => s + (r.prorrateoExentoEnabled ? round2(b.neto * b.rate) : (b.portal ? b.portal : b.calculado)), 0));
+}
+function f2083NotaProrrateoHtml(r) {
+  if (!r.prorrateoExentoEnabled) return "";
+  const comp = round2(r.creditoBrackets.reduce((s, b) => s + (b.portal ? b.portal : b.calculado), 0));
+  return `<div class="foot-note" style="padding:6px 2px 0;">Crédito fiscal <b>sin prorratear</b>, igual que el F.2083. El prorrateo (${(r.coefProrrateo * 100).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %) se aplica en la DDJJ: crédito computable <b class="mono">${fmtMoney(comp)}</b>.</div>`;
+}
+
 function renderFormulario2083Modal(clientId, period) {
   const client = state.clients.find((c) => c.id === clientId);
   if (!client) return;
@@ -6733,7 +6746,7 @@ function renderFormulario2083Modal(clientId, period) {
 
   // Compras: "Operaciones de Compra" = Crédito Fiscal; "Notas de Crédito de
   // Compra" = N.C. recibidas (restitución de débito fiscal).
-  const comprasNeto = sumNeto(r.creditoBrackets), comprasCredito = sumPortal(r.creditoBrackets);
+  const comprasNeto = sumNeto(r.creditoBrackets), comprasCredito = f2083CreditoCompras(r);
   const ncComprasNeto = sumNeto(r.restDebitoBrackets), ncComprasCredito = sumPortal(r.restDebitoBrackets);
   const comprasExento = num(r.exento.compras), ncComprasExento = num(r.exento.ncCompras);
 
@@ -6769,6 +6782,7 @@ function renderFormulario2083Modal(clientId, period) {
               ${row("Operaciones de Compra", comprasNeto, comprasExento, comprasCredito)}
               ${row("Notas de Crédito de Compra", ncComprasNeto, ncComprasExento, ncComprasCredito)}
             </table></div>
+            ${f2083NotaProrrateoHtml(r)}
           </div>
           <div style="margin-top:2px;padding-top:8px;border-top:1px solid var(--border);">
             <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -10862,9 +10876,13 @@ function buildIvaF2083Sheet(wb, client, p, r) {
     ["Operaciones de Exportación (no se releva — completar a mano)", 0, 0, 0],
   ]);
   section("Compras", "Crédito Fiscal", [
-    ["Operaciones de Compra", sumNeto(r.creditoBrackets), num(r.exento.compras), sumPortal(r.creditoBrackets)],
+    ["Operaciones de Compra", sumNeto(r.creditoBrackets), num(r.exento.compras), f2083CreditoCompras(r)],
     ["Notas de Crédito de Compra", sumNeto(r.restDebitoBrackets), num(r.exento.ncCompras), sumPortal(r.restDebitoBrackets)],
   ]);
+  if (r.prorrateoExentoEnabled) {
+    rows.push(["Crédito fiscal sin prorratear (igual que el F.2083). Con el prorrateo de " + (r.coefProrrateo * 100).toFixed(2).replace(".", ",") + " % el crédito computable es " + fmtMoney(round2(r.creditoBrackets.reduce((x, b) => x + (b.portal ? b.portal : b.calculado), 0))) + "."]);
+    merges.push({ s: { r: rows.length - 1, c: 0 }, e: { r: rows.length - 1, c: 3 } });
+  }
   rows.push([]);
   rows.push(["Operaciones que no generan Crédito Fiscal", "", "", num(r.exento.operacionesNoCredito)]);
 
