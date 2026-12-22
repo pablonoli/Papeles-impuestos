@@ -1741,7 +1741,7 @@ function alicElegir(client, tv, exp, period, base, jur) {
   }
   return exp ? exp.valor : base;
 }
-function alicCM(client, jurName, code, period) {
+function alicCM(client, jurName, code, period, sinEscala) {
   const vigs = (client.iibbCM.alicVig || []).filter((v) => v.desde && (!period || v.desde <= period)).sort((a, b) => b.desde.localeCompare(a.desde));
   let exp = null;
   for (const v of vigs) {
@@ -1749,13 +1749,13 @@ function alicCM(client, jurName, code, period) {
     if (x !== undefined && x !== null && x !== "") { exp = { desde: v.desde, valor: num(x), forzada: !!(v.forzar && v.forzar[jurName] && v.forzar[jurName][code]) }; break; }
   }
   const j = (client.iibbCM.jurisdictions || []).find((y) => y.name === jurName);
-  return alicElegir(client, alicTramosVig(jurName, code, period), exp, period, num(j && j.alicuotas && j.alicuotas[code]), jurName);
+  return alicElegir(client, sinEscala ? null : alicTramosVig(jurName, code, period), exp, period, num(j && j.alicuotas && j.alicuotas[code]), jurName);
 }
-function alicLocal(a, period, client) {
+function alicLocal(a, period, client, sinEscala) {
   const vigs = (a.alicHist || []).filter((v) => v.desde && (!period || v.desde <= period)).sort((x, y) => y.desde.localeCompare(x.desde));
   const exp = vigs.length ? { desde: vigs[0].desde, valor: num(vigs[0].valor), forzada: !!vigs[0].forzada } : null;
   const jur = client && client.iibbLocal && client.iibbLocal.jurisdiccion;
-  const tv = client && a.code ? alicTramosVig(jur, a.code, period) : null;
+  const tv = client && a.code && !sinEscala ? alicTramosVig(jur, a.code, period) : null;
   return alicElegir(client, tv, exp, period, num(a.alicuota), jur);
 }
 
@@ -7595,13 +7595,29 @@ function alicEscDraftDe(esc, jur, fromCode) {
   if (fromCode && !codes.includes(fromCode)) codes.push(fromCode);
   return { id: esc ? esc.id : null, jur, nombre: esc ? esc.nombre : "", req: esc ? (esc.req || "") : "micropeq", codes, tramos };
 }
+// Alícuota "de la actividad" de un cliente (la que rige si no le toca ningún tramo): la que está por cargarse en "Nueva" o, si no, la vigente
+function alicActividadPct(c, d, filas) {
+  filas = filas || alicFilas(state.alicDesde);
+  const codes = d.fromCode ? [d.fromCode] : d.codes;
+  for (const f of filas) {
+    if (f.jur !== d.jur || !codes.includes(f.code)) continue;
+    const ci = f.clientes.find((x) => x.id === c.id); if (!ci) continue;
+    const pend = String((state.alicCli || {})[f.k + "|" + ci.id + "|" + ci.tipo] || "").trim() || String((state.alicNuevas || {})[f.k] || "").trim();
+    if (pend !== "") return num(pend);
+    if (ci.tipo === "CM") return alicCM(c, ci.jurName, f.code, state.alicDesde, true);
+    const a = ((c.iibbLocal && c.iibbLocal.activities) || []).find((x) => x.code === f.code);
+    return a ? alicLocal(a, state.alicDesde, c, true) : null;
+  }
+  return null;
+}
 function alicEscAlicTxt(c, d) {
   const anio = periodYear(state.alicDesde) - 1;
-  if (!clienteCumple(c, d.req)) return `<span class="hint-sm">no cumple · la de la actividad</span>`;
+  const act = () => { const v = alicActividadPct(c, d); return v === null || v === undefined ? "" : `<b>${fmtPctRaw(v)}%</b> `; };
+  if (!clienteCumple(c, d.req)) return `${act()}<span class="hint-sm">la de la actividad (no cumple)</span>`;
   const ing = ingresosJur(c, anio, d.jur);
   if (!ing) return `<span class="hint-sm">falta el ingreso</span>`;
   const r = alicDeTramos(d.tramos.map((t) => ({ hasta: String(t.hasta).trim() === "" ? null : num(t.hasta), alic: t.alic })), ing.monto);
-  return r === null ? `<span class="hint-sm">la de la actividad</span>` : `<b>${fmtPctRaw(r)}%</b>`;
+  return r === null ? `${act()}<span class="hint-sm">la de la actividad</span>` : `<b>${fmtPctRaw(r)}%</b>`;
 }
 function alicEscPreviewActualizar() {
   const d = state.escDraft; if (!d) return;
@@ -7678,18 +7694,23 @@ function alicEscEtiqueta(d, i) {
 // Resalta en verde el tramo que le toca a los clientes de la lista (según sus ingresos del ejercicio anterior)
 function alicEscResaltar() {
   const d = state.escDraft; if (!d) return;
-  const anio = periodYear(state.alicDesde) - 1, n = d.tramos.length, quien = d.tramos.map(() => []);
+  const anio = periodYear(state.alicDesde) - 1, n = d.tramos.length, quien = d.tramos.map(() => []), filas = alicFilas(state.alicDesde);
   document.querySelectorAll("#alic-esc-prev tr[data-cid]").forEach((tr) => {
     const c = getClient(tr.dataset.cid); if (!c || !clienteCumple(c, d.req)) return;
     const ing = ingresosJur(c, anio, d.jur); if (!ing) return;
     let idx = n - 1;
     for (let i = 0; i < n - 1; i++) { const h = String(d.tramos[i].hasta).trim(); if (h === "" || ing.monto <= num(h)) { idx = i; break; } }
-    quien[idx].push(c.name);
+    // Si el tramo no tiene alícuota (se pasó del último tope) le toca la de la actividad
+    const sinAlic = String(d.tramos[idx].alic).trim() === "", v = sinAlic ? alicActividadPct(c, d, filas) : null;
+    quien[idx].push({ name: c.name, pct: v === null || v === undefined ? "" : fmtPctRaw(v) + "%" });
   });
   document.querySelectorAll("#modal-root tr[data-tr]").forEach((tr) => {
-    const i = Number(tr.dataset.tr), on = quien[i] && quien[i].length;
+    const i = Number(tr.dataset.tr), l = quien[i] || [], on = l.length;
     Array.from(tr.children).forEach((c, k) => { c.style.background = on ? "rgba(34,197,94,.20)" : ""; c.style.boxShadow = on && k === 0 ? "inset 4px 0 0 #22c55e" : ""; });
-    const td = tr.querySelector(".tr-quien"); if (td) td.innerHTML = on ? quien[i].map((x) => escapeHtml(x)).join("<br>") : "";
+    const td = tr.querySelector(".tr-quien"); if (!td) return;
+    const abierto = !!(td.querySelector("details") && td.querySelector("details").open);
+    const item = (x) => escapeHtml(x.name) + (x.pct ? ` · <b>${x.pct}</b> <span style="font-weight:400;">(la de la actividad)</span>` : "");
+    td.innerHTML = !on ? "" : l.length === 1 ? item(l[0]) : `<details${abierto ? " open" : ""}><summary style="cursor:pointer;">${l.length} clientes</summary><div style="font-weight:500;margin-top:3px;line-height:1.5;">${l.map(item).join("<br>")}</div></details>`;
   });
 }
 function renderAlicEscModal(key, keepDraft) {
