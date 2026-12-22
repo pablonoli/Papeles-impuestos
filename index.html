@@ -7606,6 +7606,7 @@ function alicEscAlicTxt(c, d) {
 function alicEscPreviewActualizar() {
   const d = state.escDraft; if (!d) return;
   document.querySelectorAll("#alic-esc-prev tr[data-cid]").forEach((tr) => { const c = getClient(tr.dataset.cid), td = tr.querySelector(".esc-alic"); if (c && td) td.innerHTML = alicEscAlicTxt(c, d); });
+  alicEscResaltar();
 }
 // Tamaño MiPyME estimado con las ventas del dashboard (Res. SICYPYME 1/2026, vigente desde 01/04/2026; ventas anuales netas, sin personal ni activos)
 const MIPYME_LIM = { construccion: [743730000, 4412940000], servicios: [374060000, 2255110000], comercio: [1738060000, 12380800000], industria: [1207910000, 9025610000], agro: [909260000, 3349360000] };
@@ -7651,6 +7652,7 @@ function alicTamanoAuto() {
     if (r.tam === "mediana") med++; else n++;
   });
   const t = document.getElementById("alic-esc-prev"); if (t) t.innerHTML = alicEscPreviewHtml();
+  alicEscResaltar();
   showToast(n + " cliente" + (n === 1 ? "" : "s") + " marcado" + (n === 1 ? "" : "s") + (med ? " · " + med + " superan el tope de pequeña (siguen No PyME)" : "") + (sinDatos ? " · " + sinDatos + " sin ventas cargadas" : "") + (yaTenian ? " · " + yaTenian + " ya tenían tamaño" : "") + ". Revisalos contra el certificado.");
 }
 function alicEscPreviewHtml() {
@@ -7668,9 +7670,27 @@ function alicEscPreviewHtml() {
   }).join("");
 }
 function alicEscEtiqueta(d, i) {
-  const n = d.tramos.length, antes = i > 0 ? d.tramos[i - 1].hasta : "";
-  const m = antes !== "" ? "Más de $ " + fmtMoneyRaw(num(antes)) : "Más de …";
-  return i === 0 ? "Hasta" : (i === n - 1 ? m : m + " y hasta");
+  // Columna "Desde" del cuadro de tramos: el tope del tramo anterior (sin centavos)
+  if (i === 0) return "$ 0";
+  const antes = d.tramos[i - 1].hasta;
+  return String(antes).trim() === "" ? "…" : "$ " + fmtMoneyRaw(num(antes)).replace(/,00$/, "");
+}
+// Resalta en verde el tramo que le toca a los clientes de la lista (según sus ingresos del ejercicio anterior)
+function alicEscResaltar() {
+  const d = state.escDraft; if (!d) return;
+  const anio = periodYear(state.alicDesde) - 1, n = d.tramos.length, quien = d.tramos.map(() => []);
+  document.querySelectorAll("#alic-esc-prev tr[data-cid]").forEach((tr) => {
+    const c = getClient(tr.dataset.cid); if (!c || !clienteCumple(c, d.req)) return;
+    const ing = ingresosJur(c, anio, d.jur); if (!ing) return;
+    let idx = n - 1;
+    for (let i = 0; i < n - 1; i++) { const h = String(d.tramos[i].hasta).trim(); if (h === "" || ing.monto <= num(h)) { idx = i; break; } }
+    quien[idx].push(c.name);
+  });
+  document.querySelectorAll("#modal-root tr[data-tr]").forEach((tr) => {
+    const i = Number(tr.dataset.tr), on = quien[i] && quien[i].length;
+    Array.from(tr.children).forEach((c, k) => { c.style.background = on ? "rgba(34,197,94,.20)" : ""; c.style.boxShadow = on && k === 0 ? "inset 4px 0 0 #22c55e" : ""; });
+    const td = tr.querySelector(".tr-quien"); if (td) td.innerHTML = on ? quien[i].map((x) => escapeHtml(x)).join("<br>") : "";
+  });
 }
 function renderAlicEscModal(key, keepDraft) {
   if (!keepDraft || !state.escDraft) {
@@ -7683,8 +7703,10 @@ function renderAlicEscModal(key, keepDraft) {
   const otras = Object.values(getExtras().alicEscalas).filter((x) => x.jur === d.jur);
   const rows = d.tramos.map((t, i) => {
     const ultimo = i === n - 1;
-    return `<tr><td style="text-align:left;"><span data-lbl="${i}">${alicEscEtiqueta(d, i)}</span> ${ultimo ? "" : `<input type="text" inputmode="decimal" data-kind="money" data-action="alic-tramo-hasta" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.hasta, "money"))}" placeholder="$ monto" style="width:130px;text-align:right;">`}</td>
-      <td style="text-align:center;"><span class="pct-field"><input type="text" inputmode="decimal" data-kind="percent" data-action="alic-tramo-alic" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.alic, "percent"))}" placeholder="${ultimo ? "—" : "0"}" style="width:80px;"><span class="pct-suffix">%</span></span></td>
+    return `<tr data-tr="${i}"><td style="text-align:left;"><span data-lbl="${i}">${alicEscEtiqueta(d, i)}</span></td>
+      <td style="text-align:left;">${ultimo ? `<span class="hint-sm">en adelante</span>` : `<input type="text" inputmode="decimal" data-kind="money" data-action="alic-tramo-hasta" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.hasta, "money"))}" placeholder="$ monto" style="width:140px;text-align:right;">`}</td>
+      <td style="text-align:center;"><span class="pct-field"><input type="text" inputmode="decimal" data-kind="percent" data-action="alic-tramo-alic" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.alic, "percent"))}" placeholder="${ultimo ? "—" : "0"}" style="width:76px;"><span class="pct-suffix">%</span></span></td>
+      <td class="tr-quien" style="text-align:left;font-size:12px;font-weight:600;color:#16a34a;"></td>
       <td style="text-align:center;">${!ultimo && n > 2 ? `<button class="btn btn-ghost btn-danger btn-sm" data-action="alic-tramo-quitar" data-idx="${i}">✕</button>` : ""}</td></tr>`;
   }).join("");
   const chips = filas.map((f) => { const es = alicEscalaDe(f.jur, f.code), otra = es && es.id !== d.id; return `<label style="display:flex;gap:6px;align-items:flex-start;font-size:12.5px;padding:2px 0;"><input type="checkbox" data-action="alic-esc-code" data-code="${escapeHtml(f.code)}"${d.codes.includes(f.code) ? " checked" : ""}><span><b>${escapeHtml(f.code)}</b> ${escapeHtml((f.desc || "").slice(0, 70))}${otra ? ` <span class="hint-sm">(hoy en ${escapeHtml(es.nombre)})</span>` : ""}</span></label>`; }).join("");
@@ -7693,18 +7715,14 @@ function renderAlicEscModal(key, keepDraft) {
     <div class="modal-backdrop"><div class="modal" style="max-width:680px;max-height:92vh;overflow:auto;">
       <div class="modal-head"><h3>Escala por ingresos · ${escapeHtml(d.jur)}</h3><button class="btn btn-ghost" data-action="close-modal">✕</button></div>
       <div class="modal-body" style="gap:12px;">
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
-          <div class="field" style="flex:1;min-width:170px;"><label>Escala</label><select data-action="alic-esc-sel">${otras.map((o) => `<option value="${o.id}"${o.id === d.id ? " selected" : ""}>${escapeHtml(o.nombre)}</option>`).join("")}<option value=""${!d.id ? " selected" : ""}>➕ Nueva escala</option></select></div>
-          <div class="field" style="flex:1;min-width:170px;"><label>Nombre</label><input type="text" data-action="alic-esc-nombre" value="${escapeHtml(d.nombre)}" placeholder="Ej.: Escala B (servicios)"></div>
-        </div>
+        <div class="field"><label>Escala</label><select data-action="alic-esc-sel">${otras.map((o) => `<option value="${o.id}"${o.id === d.id ? " selected" : ""}>${escapeHtml(o.nombre)}</option>`).join("")}<option value=""${!d.id ? " selected" : ""}>➕ Nueva escala</option></select></div>
         <p class="hint-sm" style="margin:0;">Rige desde <b>${periodLabel(state.alicDesde)}</b>. Se mide con los <b>ingresos del ejercicio anterior (${anio}) atribuidos a ${escapeHtml(d.jur)}</b>, netos de IVA.</p>
-        <table style="min-width:0;width:100%;table-layout:fixed;"><colgroup><col><col style="width:110px;"><col style="width:44px;"></colgroup><tr><th style="text-align:left;">Ingresos del ejercicio ${anio}</th><th>Alícuota</th><th></th></tr>${rows}</table>
-        <p class="hint-sm" style="margin:-6px 0 0;">Si el último tramo queda sin alícuota, se aplica la de la actividad.</p>
-        <button class="btn btn-sm" style="align-self:flex-start;" data-action="alic-tramo-agregar">+ Agregar tramo</button>
         <div class="field"><label>¿A qué clientes alcanza?</label><select data-action="alic-esc-req"><option value=""${d.req === "" ? " selected" : ""}>A todos</option><option value="micro"${d.req === "micro" ? " selected" : ""}>Sólo microempresas (Ley 25.300)</option><option value="micropeq"${d.req === "micropeq" ? " selected" : ""}>Micro o pequeñas empresas (Ley 25.300)</option></select></div>
-        <div><h4 class="subhead" style="margin:0 0 4px;">Actividades que usan esta escala</h4>
-          <div style="max-height:130px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;">${chips || `<span class="hint-sm">No hay actividades de ${escapeHtml(d.jur)} cargadas.</span>`}</div>
-          ${extra ? `<p class="hint-sm" style="margin:4px 0 0;">Además incluye ${extra} código${extra === 1 ? "" : "s"} de la ley que ningún cliente usa hoy.</p>` : ""}</div>
+        <div>
+          <h4 class="subhead" style="margin:0 0 6px;">Alícuota según ingresos del ejercicio ${anio}</h4>
+          <table style="min-width:0;width:100%;table-layout:fixed;"><colgroup><col style="width:150px;"><col style="width:160px;"><col style="width:100px;"><col><col style="width:40px;"></colgroup><tr><th style="text-align:left;">Desde</th><th style="text-align:left;">Hasta</th><th>Alícuota</th><th style="text-align:left;">Le corresponde a</th><th></th></tr>${rows}</table>
+          <p class="hint-sm" style="margin:6px 0 0;">Si el último tramo queda sin alícuota, se aplica la de la actividad.</p>
+          <button class="btn btn-sm" style="margin-top:6px;" data-action="alic-tramo-agregar">+ Agregar tramo</button></div>
         <div class="subsection" style="margin:0;"><h4 class="subhead">Qué le corresponde a cada cliente${d.fromCode ? ` con la actividad ${escapeHtml(d.fromCode)}` : ""}</h4>
           <p class="hint-sm" style="margin:0 0 6px;">Si no hay datos de ${anio}, cargá el ingreso acá.</p>
           ${d.req !== "" ? `<button class="btn btn-sm" style="margin:0 0 6px;" data-action="alic-tamano-auto">Marcar Micro / Pequeña según ventas (todos los clientes de ${escapeHtml(d.jur)})</button>` : ""}
@@ -7713,6 +7731,7 @@ function renderAlicEscModal(key, keepDraft) {
       <div class="modal-foot" style="justify-content:space-between;">${d.id ? `<button class="btn btn-danger" data-action="alic-esc-borrar">Eliminar escala</button>` : "<span></span>"}<div style="display:flex;gap:8px;"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-accent" data-action="alic-esc-guardar">Guardar escala</button></div></div>
     </div></div>`;
   wireModalBackdropClose();
+  alicEscResaltar();
 }
 function alicEscGuardar() {
   alicEscDraftLeer();
