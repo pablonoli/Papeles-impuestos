@@ -5219,6 +5219,7 @@ document.addEventListener("click", (e) => {
   else if (a === "alic-esc") renderAlicEscModal(btn.dataset.key, false);
   else if (a === "alic-esc-nqn") alicEscalaNqnCargar();
   else if (a === "alic-esc-nqn27") alicEscalaNqn2027Cargar();
+    else if (a === "alic-tamano-auto") alicTamanoAuto();
   else if (a === "alic-tramo-agregar") { alicEscDraftLeer(); state.escDraft.tramos.splice(state.escDraft.tramos.length - 1, 0, { hasta: "", alic: "" }); renderAlicEscModal(null, true); }
   else if (a === "alic-tramo-quitar") { alicEscDraftLeer(); state.escDraft.tramos.splice(Number(btn.dataset.idx), 1); renderAlicEscModal(null, true); }
   else if (a === "alic-esc-guardar") alicEscGuardar();
@@ -7606,6 +7607,52 @@ function alicEscPreviewActualizar() {
   const d = state.escDraft; if (!d) return;
   document.querySelectorAll("#alic-esc-prev tr[data-cid]").forEach((tr) => { const c = getClient(tr.dataset.cid), td = tr.querySelector(".esc-alic"); if (c && td) td.innerHTML = alicEscAlicTxt(c, d); });
 }
+// Tamaño MiPyME estimado con las ventas del dashboard (Res. SICYPYME 1/2026, vigente desde 01/04/2026; ventas anuales netas, sin personal ni activos)
+const MIPYME_LIM = { construccion: [743730000, 4412940000], servicios: [374060000, 2255110000], comercio: [1738060000, 12380800000], industria: [1207910000, 9025610000], agro: [909260000, 3349360000] };
+const MIPYME_SECTOR_NOMBRE = { construccion: "Construcción", servicios: "Servicios", comercio: "Comercio", industria: "Industria y minería", agro: "Agropecuario" };
+function mipymeSectorDeCodigo(code) {
+  const n = parseInt(String(code).slice(0, 2), 10);
+  if (!n) return "servicios";
+  if (n <= 3) return "agro";
+  if (n <= 33) return "industria";
+  if (n >= 41 && n <= 43) return "construccion";
+  if (n >= 45 && n <= 47) return "comercio";
+  return "servicios";
+}
+function mipymeEstimar(c) {
+  // Actividad principal = la de mayores ventas cargadas en IIBB (si no hay montos, la primera con código)
+  const tot = {};
+  const codes = []
+    .concat(c.iibbCM && c.iibbCM.enabled ? (c.iibbCM.activities || []).map((a) => ({ code: a.code, path: "iibbCM" })) : [])
+    .concat(c.iibbLocal && c.iibbLocal.enabled ? (c.iibbLocal.activities || []).map((a) => ({ code: a.code, path: "iibbLocal" })) : [])
+    .filter((x) => x.code);
+  codes.forEach((x) => { tot[x.code] = tot[x.code] || 0; listPeriodsWithTax(c.id, x.path).forEach((p) => { const d = getDoc(c.id, p), a = d && d[x.path] && d[x.path].actividades; if (a) tot[x.code] += num(a[x.code]); }); });
+  const principal = codes.slice().sort((a, b) => (tot[b.code] || 0) - (tot[a.code] || 0))[0];
+  const sector = principal ? mipymeSectorDeCodigo(principal.code) : "servicios";
+  const y1 = periodYear(todayPeriod()), anuales = [];
+  for (let y = y1 - 2; y <= y1; y++) {
+    const m = evoDatos(c, y + "-12", 12).filter((o) => o.ventasNetas != null);
+    if (m.length) anuales.push({ y, v: m.reduce((s, o) => s + o.ventasNetas, 0) / m.length * 12 });
+  }
+  if (!anuales.length) return null;
+  const ventas = round2(anuales.reduce((s, o) => s + o.v, 0) / anuales.length), lim = MIPYME_LIM[sector];
+  return { sector, ventas, anios: anuales.length, tam: ventas <= lim[0] ? "micro" : ventas <= lim[1] ? "peq" : "mediana", actividad: principal ? principal.code : "" };
+}
+function alicTamanoAuto() {
+  let n = 0, sinDatos = 0, med = 0, yaTenian = 0;
+  const jur = state.escDraft && state.escDraft.jur, ids = new Set();
+  alicFilas(state.alicDesde).filter((f) => f.jur === jur).forEach((f) => f.clientes.forEach((ci) => ids.add(ci.id)));
+  Array.from(ids).forEach((id) => {
+    const c = getClient(id); if (!c) return;
+    if (c.tamano) { yaTenian++; return; }
+    const r = mipymeEstimar(c);
+    if (!r) { sinDatos++; return; }
+    mutateClient(c.id, (cc) => { cc.tamanoInfo = r; if (r.tam !== "mediana") cc.tamano = r.tam; });
+    if (r.tam === "mediana") med++; else n++;
+  });
+  const t = document.getElementById("alic-esc-prev"); if (t) t.innerHTML = alicEscPreviewHtml();
+  showToast(n + " cliente" + (n === 1 ? "" : "s") + " marcado" + (n === 1 ? "" : "s") + (med ? " · " + med + " superan el tope de pequeña (siguen No PyME)" : "") + (sinDatos ? " · " + sinDatos + " sin ventas cargadas" : "") + (yaTenian ? " · " + yaTenian + " ya tenían tamaño" : "") + ". Revisalos contra el certificado.");
+}
 function alicEscPreviewHtml() {
   const d = state.escDraft, anio = periodYear(state.alicDesde) - 1, ids = new Set();
   alicFilas(state.alicDesde).filter((f) => f.jur === d.jur && d.codes.includes(f.code)).forEach((f) => f.clientes.forEach((ci) => ids.add(ci.id)));
@@ -7614,7 +7661,7 @@ function alicEscPreviewHtml() {
   const cond = d.req !== "";
   return `<tr><th style="text-align:left;">Cliente</th><th>Ingresos ${escapeHtml(d.jur)} ${anio}</th>${cond ? "<th>Tamaño</th>" : ""}<th>Alícuota</th></tr>` + cl.map((c) => {
     const ing = ingresosJur(c, anio, d.jur);
-    return `<tr data-cid="${c.id}"><td style="text-align:left;">${escapeHtml(c.name)}</td>
+    return `<tr data-cid="${c.id}"><td style="text-align:left;">${escapeHtml(c.name)}${c.tamanoInfo ? `<div class="hint-sm">${MIPYME_SECTOR_NOMBRE[c.tamanoInfo.sector]} · ventas prom. anuales $${fmtMoneyRaw(c.tamanoInfo.ventas)}${c.tamanoInfo.tam === "mediana" ? " · supera pequeña" : ""}</div>` : ""}</td>
       <td style="text-align:right;"><input type="text" inputmode="decimal" data-kind="money" data-action="alic-ingr" data-clientid="${c.id}" data-anio="${anio}" value="${ing && ing.manual ? escapeHtml(rawOrBlank(ing.monto, "money")) : ""}" placeholder="${ing ? escapeHtml(fmtMoneyRaw(ing.monto)) : "cargá el monto"}" style="width:130px;text-align:right;"></td>
       ${cond ? `<td style="text-align:center;"><select data-action="alic-cli-tamano" data-clientid="${c.id}" style="width:96px;"><option value=""${!c.tamano ? " selected" : ""}>No PyME</option><option value="micro"${c.tamano === "micro" ? " selected" : ""}>Micro</option><option value="peq"${c.tamano === "peq" ? " selected" : ""}>Pequeña</option></select></td>` : ""}
       <td style="text-align:center;" class="esc-alic">${alicEscAlicTxt(c, d)}</td></tr>`;
@@ -7660,6 +7707,7 @@ function renderAlicEscModal(key, keepDraft) {
           ${extra ? `<p class="hint-sm" style="margin:4px 0 0;">Además incluye ${extra} código${extra === 1 ? "" : "s"} de la ley que ningún cliente usa hoy.</p>` : ""}</div>
         <div class="subsection" style="margin:0;"><h4 class="subhead">Qué le corresponde a cada cliente</h4>
           <p class="hint-sm" style="margin:0 0 6px;">Si no hay datos de ${anio}, cargá el ingreso acá.</p>
+          ${d.req !== "" ? `<button class="btn btn-sm" style="margin:0 0 6px;" data-action="alic-tamano-auto">Marcar Micro / Pequeña según ventas (todos los clientes de ${escapeHtml(d.jur)})</button>` : ""}
           <table style="min-width:0;width:100%;" id="alic-esc-prev">${alicEscPreviewHtml()}</table></div>
       </div>
       <div class="modal-foot" style="justify-content:space-between;">${d.id ? `<button class="btn btn-danger" data-action="alic-esc-borrar">Eliminar escala</button>` : "<span></span>"}<div style="display:flex;gap:8px;"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-accent" data-action="alic-esc-guardar">Guardar escala</button></div></div>
