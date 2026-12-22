@@ -5218,6 +5218,7 @@ document.addEventListener("click", (e) => {
   else if (a === "alic-excel") exportAlicExcel();
   else if (a === "alic-esc") renderAlicEscModal(btn.dataset.key, false);
   else if (a === "alic-esc-nqn") alicEscalaNqnCargar();
+  else if (a === "alic-esc-nqn27") alicEscalaNqn2027Cargar();
   else if (a === "alic-tramo-agregar") { alicEscDraftLeer(); state.escDraft.tramos.splice(state.escDraft.tramos.length - 1, 0, { hasta: "", alic: "" }); renderAlicEscModal(null, true); }
   else if (a === "alic-tramo-quitar") { alicEscDraftLeer(); state.escDraft.tramos.splice(Number(btn.dataset.idx), 1); renderAlicEscModal(null, true); }
   else if (a === "alic-esc-guardar") alicEscGuardar();
@@ -7541,6 +7542,34 @@ const NQN_COD = {
   A: "451211 451291 453210 453220 453291 453292 454011 471130 471191 471900 472111 472112 472120 472130 472140 472150 472160 472171 472172 472190 472200 474010 474020 475110 475120 475190 475210 475220 475230 475240 475250 475260 475270 475290 475300 475410 475420 475430 475440 475490 476130 476200 476310 476320 476400 477110 477120 477130 477140 477150 477190 477210 477220 477230 477290 477311 477312 477320 477330 477410 477420 477430 477440 477450 477470 477480 477490 477810 477830 477840 477890 478010 478090 479101 479109 479900 649992 791101",
   B: "016111 016112 016113 016119 016120 016130 016141 016149 016150 016190 016210 016220 016230 016291 016292 016299 017020 031120 031300 099000 109000 149000 182000 204000 221120 331101 331210 331220 331290 331301 331400 331900 332000 370000 381100 381200 390000 439100 452101 452210 452220 452300 452401 452500 452600 452700 452800 452910 452990 454020 521010 521020 521030 522010 522020 522091 522092 522099 523011 523019 523020 523031 523032 523039 523090 524110 524120 524130 524190 524210 524220 524230 524290 524310 524320 524330 524390 530091 530099 551021 551022 551023 551090 552000 561011 561012 561013 561014 561019 561020 561030 561040 562010 562091 562099 591110 591120 591300 601000 602100 602200 602310 602320 602900 611010 620104 620200 620300 620900 631111 631112 631119 631121 631122 631123 631129 631190 631201 631202 639100 639900 681010 681020 681098 681099 691001 691002 692000 702010 702091 702092 702099 711002 711003 711009 712000 721010 721020 721030 721090 722010 722020 731001 731002 731009 732000 741000 742000 749001 749002 749003 749009 750000 771110 771190 771210 771220 771290 772010 772091 772099 773010 773020 773030 773040 773090 774000 780001 780009 791201 791901 791909 801020 801090 811000 812010 812020 812091 812099 813000 821100 821900 822001 822009 823000 829200 829909 851010 851020 852100 852200 853100 853201 853300 854910 854920 854930 854940 854950 854960 854990 855000 861010 861020 862110 862120 862130 862200 863110 863120 863190 863200 863300 864000 869010 869090 870100 870210 870220 870910 870920 870990 880000 900011 900021 900030 900040 900091 931010 931020 931030 931041 931042 931050 931090 939010 939020 939090 941100 941200 951100 951200 952100 952200 952300 952910 952920 952990 960101 960102 960201 960202 960300 960910 960990 970000",
 };
+// Ley impositiva Neuquén 3589 (rige desde 2027-01): escalas reducidas de IIBB.
+//  · Comercio minorista (apartado 2, sólo microempresas): 2 % hasta $750 M · 3 % hasta $1.450 M · 4 % hasta $2.150 M.
+//  · Hotelería, restaurantes, salud, educación y profesionales (apartado 5, micro o pequeña): 2 % hasta $500 M · 3 % hasta $1.000 M.
+//  · Reparaciones y otros servicios (apartado 6, micro o pequeña): 2 % hasta $500 M · 3 % hasta $1.000 M · 4 % hasta $1.500 M.
+// Pasado el último tramo se aplica la alícuota general de la actividad. Las vigencias de 2026 se conservan.
+const NQN_AP5_2027 = "551010 551021 551022 551023 551090 552000 561011 561012 561013 561014 561019 562091 851010 851020 852100 852200 853100 853201 853300 854910 854920 854930 854940 854950 854960 854990 855000 861010 861020 863200 864000 870100 870210 870220 870910 870920 870990 880000 620104 620200 620300 691001 691002 692000 711002 711003 711009 712000 862110 862120 862130 862200 863110 863120 863190 863300 869010 869090 750000";
+function nqnTieneEscalas2027() { return Object.values(getExtras().alicEscalas || {}).some((x) => x.jur === "Neuquén" && (x.vig || []).some((v) => v.desde === "2027-01")); }
+function alicEscalaNqn2027Cargar() {
+  const e = getExtras(), jc = "Neuquén";
+  const A = e.alicEscalas.nqn_A, B = e.alicEscalas.nqn_B;
+  if (!A || !B) { showToast("Primero cargá las escalas A y B de 2026 (botón de arriba)."); return; }
+  const sacar = (esc) => { esc.vig = (esc.vig || []).filter((v) => v.desde !== "2027-01"); };
+  sacar(A); sacar(B);
+  A.vig.push({ desde: "2027-01", tramos: [{ hasta: 750000000, alic: 2 }, { hasta: 1450000000, alic: 3 }, { hasta: 2150000000, alic: 4 }, { hasta: null, alic: null }] });
+  const ap5 = NQN_AP5_2027.split(" ");
+  const vig26 = JSON.parse(JSON.stringify((B.vig || []).filter((v) => v.desde < "2027-01")));
+  // Escala B actual pasa a "reparaciones y otros servicios" (apartado 6) y se crea la de apartado 5
+  B.nombre = "Escala B · reparaciones y otros (ap. 6)";
+  B.codes = (B.codes || []).filter((c) => !ap5.includes(c));
+  B.vig = vig26.concat([{ desde: "2027-01", tramos: [{ hasta: 500000000, alic: 2 }, { hasta: 1000000000, alic: 3 }, { hasta: 1500000000, alic: 4 }, { hasta: null, alic: null }] }]);
+  e.alicEscalas.nqn_B5 = { id: "nqn_B5", jur: jc, nombre: "Escala B · hotelería, salud, educación y profesionales (ap. 5)", req: B.req || "micropeq", codes: ap5.slice(), vig: JSON.parse(JSON.stringify(vig26)).concat([{ desde: "2027-01", tramos: [{ hasta: 500000000, alic: 2 }, { hasta: 1000000000, alic: 3 }, { hasta: null, alic: null }] }]) };
+  // un código no puede estar en dos escalas
+  Object.values(e.alicEscalas).forEach((o) => { if (o.jur === jc && o.id !== "nqn_B5") o.codes = (o.codes || []).filter((c) => !ap5.includes(c)); });
+  persistExtras();
+  state.alicMsg = "";
+  render();
+  showToast("Escalas 2027 (Ley 3589) cargadas desde enero 2027. Los períodos de 2026 no cambian.");
+}
 function alicEscalaNqnCargar() {
   const e = getExtras(), jc = "Neuquén";
   const nueva = (id, nombre, req, codes, tramos) => { e.alicEscalas[id] = { id, jur: jc, nombre, req, codes: codes.split(" "), vig: [{ desde: "2026-01", tramos }] }; };
@@ -7687,6 +7716,7 @@ function renderAlicView() {
     cuerpo = `<div class="card"><div class="card-body">
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">${grupos.map(chip).join("")}</div>
       ${g.jur === "Neuquén" && !Object.values(getExtras().alicEscalas).some((x) => x.jur === "Neuquén") ? `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--surface-2);border-radius:10px;padding:8px 12px;margin-bottom:10px;"><span class="hint-sm">Neuquén tiene alícuotas reducidas por escala de ingresos (Ley 3541/2026, art. 7).</span><button type="button" class="btn btn-sm btn-accent" data-action="alic-esc-nqn">Cargar escalas A y B</button></div>` : ""}
+      ${g.jur === "Neuquén" && Object.values(getExtras().alicEscalas).some((x) => x.jur === "Neuquén") && !nqnTieneEscalas2027() ? `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--surface-2);border-radius:10px;padding:8px 12px;margin-bottom:10px;"><span class="hint-sm">Ley 3589 (rige desde enero 2027): nuevas escalas reducidas para comercio minorista, hotelería/salud/educación/profesionales y reparaciones/otros servicios.</span><button type="button" class="btn btn-sm btn-accent" data-action="alic-esc-nqn27">Cargar escalas 2027</button></div>` : ""}
       <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;"><h3 style="margin:0;font-size:15px;">${escapeHtml(nombre(g))}</h3><span class="hint-sm">${g.filas.length} actividad${g.filas.length === 1 ? "" : "es"}</span></div>
       <div class="table-scroll">${alicTablaHtml(g.filas, desde)}</div></div></div>`;
   }
