@@ -331,6 +331,8 @@
   td.diff-cell.flag{ color:var(--diff); background:var(--diff-soft); border-radius:5px; }
   .warn-banner{ display:flex; align-items:center; justify-content:space-between; gap:12px 16px; flex-wrap:wrap; background:var(--diff-soft); color:var(--diff); border:1px solid var(--diff); border-radius:12px; padding:12px 14px; font-size:13px; line-height:1.45; }
   .warn-banner .wb-text{ flex:1 1 320px; }
+  .mp-ok{ color:#16a34a; } .mp-warn{ color:#d97706; } .mp-bad{ color:#dc2626; }
+  :root[data-theme="dark"] .mp-ok{ color:#4ade80; } :root[data-theme="dark"] .mp-warn{ color:#fbbf24; } :root[data-theme="dark"] .mp-bad{ color:#f87171; }
   .warn-banner .wb-actions{ display:flex; gap:8px; flex-wrap:wrap; }
   td.readonly{ color:var(--muted); }
   .foot-note{ font-size:11.5px; color:var(--muted); padding:2px 18px 14px; }
@@ -1698,8 +1700,33 @@ function alicTramosVig(jur, code, period) {
   const v = (esc.vig || []).filter((x) => x.desde && (!period || x.desde <= period)).sort((a, b) => b.desde.localeCompare(a.desde))[0];
   return v ? { desde: v.desde, tramos: v.tramos, req: esc.req || "", esc } : null;
 }
-function clienteCumple(client, req) {
-  const t = (client && client.tamano) || "";
+// Certificados MiPyME: el tamaño sale del certificado vigente en el período (si no hay certificado, del tamaño cargado a mano)
+const MIPYME_ALERTA_DIAS = 60;
+function mipymeCerts(c) { return ((c && c.mipyme && c.mipyme.certs) || []).slice().sort((a, b) => a.desde.localeCompare(b.desde)); }
+function mipymeCatKey(t) { const n = normalizeSearch(t || ""); return /micro/.test(n) ? "micro" : /peque/.test(n) ? "peq" : "med"; }
+function mipymeCatNombre(k) { return k === "micro" ? "Micro" : k === "peq" ? "Pequeña" : k === "med" ? "Mediana" : "—"; }
+// Certificado que rige en la fecha (ISO). Si ninguno la cubre, el último ya iniciado, marcado como vencido (se sigue usando su categoría).
+function mipymeCertEn(c, iso) {
+  const cs = mipymeCerts(c); if (!cs.length) return null;
+  const vig = cs.filter((x) => x.desde <= iso && iso <= x.hasta);
+  if (vig.length) return { cert: vig[vig.length - 1], vencido: false };
+  const prev = cs.filter((x) => x.desde <= iso);
+  return prev.length ? { cert: prev[prev.length - 1], vencido: true } : null;
+}
+function clienteTamano(c, period) {
+  const r = mipymeCertEn(c, period ? period + "-01" : hoyISO());
+  if (r) return r.cert.cat === "med" ? "" : r.cert.cat;
+  return (c && c.tamano) || "";
+}
+// Estado del último certificado del cliente respecto de hoy
+function mipymeEstado(c) {
+  const cs = mipymeCerts(c); if (!cs.length) return { estado: "sin", cert: null, dias: null };
+  const cert = cs.slice().sort((a, b) => a.hasta.localeCompare(b.hasta)).pop(), dias = diasHasta(cert.hasta);
+  return { estado: dias < 0 ? "vencido" : dias <= MIPYME_ALERTA_DIAS ? "porvencer" : "vigente", cert, dias };
+}
+function fechaIsoCorta(iso) { return iso ? iso.split("-").reverse().join("/") : ""; }
+function clienteCumple(client, req, period) {
+  const t = clienteTamano(client, period);
   return !req || (req === "micro" ? t === "micro" : (t === "micro" || t === "peq"));
 }
 // Ingresos del ejercicio atribuidos a una jurisdicción (CM: base distribuida + ajustes; local: ventas si es su jurisdicción).
@@ -1734,7 +1761,7 @@ function alicDeTramos(tramos, ingresos) {
   return hit && !vacio(hit.alic) ? num(hit.alic) : null;
 }
 function alicElegir(client, tv, exp, period, base, jur) {
-  if (tv && client && clienteCumple(client, tv.req) && !(exp && exp.forzada && exp.desde >= tv.desde)) {
+  if (tv && client && clienteCumple(client, tv.req, period) && !(exp && exp.forzada && exp.desde >= tv.desde)) {
     const ing = ingresosJur(client, periodYear(period || todayPeriod()) - 1, jur);
     const r = ing ? alicDeTramos(tv.tramos, ing.monto) : null;
     if (r !== null) return r;
@@ -2009,6 +2036,7 @@ function renderSidebar() {
     <div class="side-section nav-side">
       <button class="nav-btn ${state.view === "panel" ? "active" : ""}" data-action="nav-view" data-view="panel">📊 Panel de clientes</button>
       <button class="nav-btn ${state.view === "calendario" ? "active" : ""}" data-action="nav-view" data-view="calendario">📅 Calendario de vencimientos</button>
+      <button class="nav-btn ${state.view === "mipyme" ? "active" : ""}" data-action="nav-view" data-view="mipyme">📄 Certificados MiPyME${(() => { const n = mipymeAlertas().length; return n ? ` <span class="chip on" style="margin-left:4px;" title="Vencen pronto o vencidos">${n}</span>` : ""; })()}</button>
     </div>
     ${state.clients.some((c) => (c.iibbCM && c.iibbCM.enabled) || (c.iibbLocal && c.iibbLocal.enabled)) ? `<div class="side-section nav-side">${(() => { const ab = sideIibbAbierto(); return `<button type="button" class="side-label side-toggle" data-action="side-toggle" title="${ab ? "Contraer" : "Desplegar"}"><span>IIBB</span><span>${ab ? "▾" : "▸"}</span></button>`; })()}${sideIibbAbierto() ? `${state.clients.some((c) => c.iibbCM && (c.iibbCM.enabled || listPeriodsWithTax(c.id, "iibbCM").length)) ? `<button class="nav-btn ${state.view === "cm05" ? "active" : ""}" data-action="nav-view" data-view="cm05">📑 CM05 · DDJJ anual</button>` : ""}${state.clients.some((c) => nqnDdjjAplica(c, null) || (c.iibbLocal && c.iibbLocal.enabled)) ? `<button class="nav-btn ${state.view === "nqn" ? "active" : ""}" data-action="nav-view" data-view="nqn">📄 DDJJ anual · Neuquén</button>` : ""}${state.clients.some(rnSoloCliente) ? `<button class="nav-btn ${state.view === "rntxt" ? "active" : ""}" data-action="nav-view" data-view="rntxt">📤 TXT Río Negro</button>` : ""}<button class="nav-btn ${state.view === "alic" ? "active" : ""}" data-action="nav-view" data-view="alic">🧮 Actualizar alícuotas</button>` : ""}</div>` : ""}
     ${state.clients.some((c) => monoEnabled(c)) ? `<div class="side-section nav-side">${(() => { const ab = sideMonoAbierto(); return `<button type="button" class="side-label side-toggle" data-action="mono-side-toggle" title="${ab ? "Contraer" : "Desplegar"}"><span>Monotributo</span><span>${ab ? "▾" : "▸"}</span></button>${ab ? `<button class="nav-btn ${state.view === "monoVep" ? "active" : ""}" data-action="nav-view" data-view="monoVep">💳 Monotributistas</button><button class="nav-btn ${state.view === "recat" ? "active" : ""}" data-action="nav-view" data-view="recat">🧾 Recategorización</button>` : ""}`; })()}</div>` : ""}
@@ -2062,6 +2090,7 @@ function renderMain() {
   if (state.view === "ri") { main.innerHTML = renderRiView(); return; }
   if (state.view === "lc") { main.innerHTML = state.lcCli ? renderLcDetalle() : renderLcLista(); lcPostRender(); return; }
   if (state.view === "alic") { main.innerHTML = renderAlicView(); return; }
+  if (state.view === "mipyme") { main.innerHTML = renderMipymeView(); return; }
   if (state.view === "cm05") { main.innerHTML = renderCm05View(); return; }
   if (state.view === "nqn") { main.innerHTML = renderNqnView(); return; }
   if (state.view === "rntxt") { main.innerHTML = renderRnTxtView(); return; }
@@ -4451,6 +4480,7 @@ function renderPanelView() {
     <div class="topbar"><div class="client-title"><h1>Panel de clientes</h1><div class="meta"><span>Período fiscal ${periodLabel(period)}</span><span>·</span><span>vencimientos de ${MESES[periodMonth(vp) - 1].toLowerCase()} ${periodYear(vp)}</span></div></div>
       <div class="topbar-actions"><div class="period-nav"><button data-action="panel-prev" ${period <= MIN_PERIOD ? "disabled" : ""}>‹</button><span class="label">${periodLabel(period)}</span><button data-action="panel-next">›</button></div></div></div>
     <div style="display:flex;flex-direction:column;gap:16px;">
+      ${(() => { const al = mipymeAlertas(); if (!al.length) return ""; const nv = al.filter((x) => x.e.estado === "vencido").length; return `<div class="warn-banner"><div class="wb-text"><b>⚠ ${al.length === 1 ? "1 certificado MiPyME " + (nv ? "vencido" : "vence en los próximos " + MIPYME_ALERTA_DIAS + " días") : al.length + " certificados MiPyME: " + (nv ? nv + " vencido" + (nv === 1 ? "" : "s") + " y " + (al.length - nv) + " por vencer" : "vencen en los próximos " + MIPYME_ALERTA_DIAS + " días")}</b><div class="hint-sm" style="color:inherit;opacity:.85;margin-top:3px;">${al.slice(0, 6).map((x) => escapeHtml(x.c.name) + " · " + fechaIsoCorta(x.e.cert.hasta)).join(" &nbsp;·&nbsp; ")}${al.length > 6 ? " …" : ""}</div><div class="hint-sm" style="color:inherit;opacity:.85;">Renovalos y cargá el nuevo PDF: si cambia la categoría, cambia la alícuota de IIBB.</div></div><div class="wb-actions"><button type="button" class="btn btn-sm btn-accent" data-action="nav-view" data-view="mipyme">Ir a certificados</button></div></div>`; })()}
       <div class="kpi-row">
         <div class="kpi"><span class="k-label">Clientes</span><span class="k-value">${filas.length === state.clients.length ? state.clients.length : filas.length + " / " + state.clients.length}</span><span class="k-sub">${todasTax.length} declaraciones en total</span></div>
         <div class="kpi"><span class="k-label">Presentadas / VEP enviados</span><span class="k-value">${presentadas} / ${todasTax.length}</span><div class="bar" style="margin-top:2px;"><i style="width:${pctComp}%;background:var(--favor);"></i></div><span class="k-sub">${pctComp}% presentado</span></div>
@@ -4467,6 +4497,81 @@ function renderPanelView() {
 // Calendario de vencimientos
 // ---------------------------------------------------------------------
 const TAX_CORTO = { iva: "IVA", iibbLocal: "IIBB", iibbCM: "CM", mono: "Mono", ddjjNqn: "DDJJ Nqn" };
+// ---------------------------------------------------------------------
+// Certificados MiPyME (PDF del Registro de Empresas MiPyME)
+// ---------------------------------------------------------------------
+state.mipymeFiltro = "todos"; state.mipymeAbierto = {}; state.mipymeMsg = null;
+function mipymeParseTexto(txt) {
+  const lineas = txt.split("\n").map((l) => l.trim()).filter(Boolean);
+  const val = (re) => { for (const l of lineas) { const m = l.match(re); if (m) return m[1].trim(); } return ""; };
+  const iso = (f) => { const m = String(f).match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
+  const vig = txt.match(/Desde:\s*(\d{2}\/\d{2}\/\d{4})\s*\|?\s*Hasta:\s*(\d{2}\/\d{2}\/\d{4})/i);
+  const catTxt = val(/Categor[ií]a:\s*(.+)$/i);
+  return {
+    cuit: (val(/CUIT:\s*(\d[\d-]{9,12})/i) || "").replace(/\D/g, ""), razon: val(/Raz[oó]n Social:\s*(.+)$/i), nro: val(/Transacci[oó]n:\s*(\d+)/i),
+    catTxt, cat: catTxt ? mipymeCatKey(catTxt) : "", sector: val(/Sector:\s*(.+)$/i), emision: iso(val(/Fecha de emisi[oó]n:\s*(.+)$/i)),
+    desde: vig ? iso(vig[1]) : "", hasta: vig ? iso(vig[2]) : "",
+  };
+}
+async function mipymeCargarArchivos(files) {
+  const res = { ok: [], repetidos: [], sinCliente: [], error: [] };
+  showToast("Leyendo certificados…");
+  for (const f of files) {
+    try {
+      const pages = await pdfLeerFilas(f);
+      const txt = pages.map((rows) => rows.map((r) => r.it.map((i) => i.s).join(" ")).join("\n")).join("\n");
+      const d = mipymeParseTexto(txt);
+      if (!d.cuit || !d.cat || !d.desde || !d.hasta) { res.error.push(f.name); continue; }
+      const cli = state.clients.find((c) => String(c.cuit || "").replace(/\D/g, "") === d.cuit);
+      if (!cli) { res.sinCliente.push(`${d.razon || f.name} (CUIT ${d.cuit})`); continue; }
+      const ya = mipymeCerts(cli).some((x) => (d.nro && x.nro === d.nro) || (x.desde === d.desde && x.hasta === d.hasta));
+      if (ya) { res.repetidos.push(cli.name); continue; }
+      mutateClient(cli.id, (c) => { c.mipyme = c.mipyme || { certs: [] }; c.mipyme.certs.push({ nro: d.nro, cat: d.cat, catTxt: d.catTxt, sector: d.sector, emision: d.emision, desde: d.desde, hasta: d.hasta, razon: d.razon }); });
+      res.ok.push(`${cli.name}: ${mipymeCatNombre(d.cat)} · ${d.sector} · hasta ${fechaIsoCorta(d.hasta)}`);
+    } catch (e) { res.error.push(f.name); }
+  }
+  state.mipymeMsg = res; render();
+  showToast(res.ok.length + " certificado" + (res.ok.length === 1 ? "" : "s") + " cargado" + (res.ok.length === 1 ? "" : "s") + (res.sinCliente.length || res.error.length ? " · hay avisos arriba" : ""));
+}
+function mipymePill(est, dias) {
+  const m = { vigente: ["rgba(34,197,94,.18)", "mp-ok", "Vigente"], porvencer: ["rgba(245,158,11,.2)", "mp-warn", "Vence en " + dias + " día" + (dias === 1 ? "" : "s")], vencido: ["rgba(239,68,68,.2)", "mp-bad", "Vencido hace " + Math.abs(dias) + " día" + (Math.abs(dias) === 1 ? "" : "s")], sin: ["var(--surface-3)", "hint-sm", "Sin certificado"] }[est];
+  return `<span class="pill ${m[1]}" style="background:${m[0]};padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap;">${m[2]}</span>`;
+}
+function mipymeAlertas() {
+  return state.clients.map((c) => ({ c, e: mipymeEstado(c) })).filter((x) => x.e.estado === "porvencer" || x.e.estado === "vencido").sort((a, b) => a.e.dias - b.e.dias);
+}
+function renderMipymeView() {
+  const filas = state.clients.map((c) => ({ c, e: mipymeEstado(c) })).sort((a, b) => a.c.name.localeCompare(b.c.name, "es"));
+  const cnt = (k) => filas.filter((f) => f.e.estado === k).length, fl = state.mipymeFiltro;
+  const btn = (k, l, n) => `<button type="button" class="btn btn-sm ${fl === k ? "btn-accent" : ""}" data-action="mipyme-filtro" data-f="${k}">${l} ${n}</button>`;
+  const lista = filas.filter((f) => fl === "todos" || f.e.estado === fl);
+  const m = state.mipymeMsg;
+  const aviso = m ? `<div class="card"><div class="card-body" style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+      ${m.ok.length ? `<div class="mp-ok"><b>✔ Cargados (${m.ok.length})</b><br>${m.ok.map(escapeHtml).join("<br>")}</div>` : ""}
+      ${m.repetidos.length ? `<div class="hint-sm">Ya estaban cargados: ${m.repetidos.map(escapeHtml).join(", ")}</div>` : ""}
+      ${m.sinCliente.length ? `<div class="mp-warn"><b>⚠ Sin cliente con ese CUIT (${m.sinCliente.length})</b><br>${m.sinCliente.map(escapeHtml).join("<br>")}<br><span class="hint-sm">Cargá el CUIT en la ficha del cliente y volvé a subir el PDF.</span></div>` : ""}
+      ${m.error.length ? `<div class="mp-bad"><b>⛔ No pude leer (${m.error.length})</b><br>${m.error.map(escapeHtml).join("<br>")}</div>` : ""}
+      <div><button type="button" class="btn btn-sm" data-action="mipyme-cerrar-aviso">Cerrar aviso</button></div></div></div>` : "";
+  const rows = lista.map(({ c, e }) => {
+    const sin = e.estado === "sin", abierto = !!state.mipymeAbierto[c.id];
+    const hist = abierto ? mipymeCerts(c).reverse().map((x) => `<tr style="background:var(--surface-2);"><td style="text-align:left;padding-left:22px;" colspan="2"><span class="hint-sm">Registro ${escapeHtml(x.nro || "—")} · emitido ${fechaIsoCorta(x.emision) || "—"}</span></td><td style="text-align:center;">${mipymeCatNombre(x.cat)}</td><td style="text-align:center;">${escapeHtml(x.sector || "")}</td><td style="text-align:center;">${fechaIsoCorta(x.desde)} a ${fechaIsoCorta(x.hasta)}</td><td></td><td style="text-align:center;"><button type="button" class="btn btn-ghost btn-danger btn-sm" data-action="mipyme-borrar" data-clientid="${c.id}" data-nro="${escapeHtml(x.nro || "")}" data-desde="${x.desde}" title="Borrar este certificado">✕</button></td></tr>`).join("") : "";
+    return `<tr><td style="text-align:left;"><b>${escapeHtml(c.name)}</b></td>
+      <td style="text-align:center;">${c.cuit ? escapeHtml(c.cuit) : `<span class="hint-sm">CUIT sin cargar</span>`}</td>
+      <td style="text-align:center;">${sin ? "—" : mipymeCatNombre(e.cert.cat)}</td><td style="text-align:center;">${sin ? "—" : escapeHtml(e.cert.sector || "—")}</td>
+      <td style="text-align:center;">${sin ? "—" : fechaIsoCorta(e.cert.hasta)}</td><td style="text-align:center;">${mipymePill(e.estado, e.dias)}</td>
+      <td style="text-align:center;">${sin ? "" : `<button type="button" class="btn btn-sm" data-action="mipyme-abrir" data-clientid="${c.id}">${abierto ? "Ocultar" : "Historial"}</button>`}</td></tr>${hist}`;
+  }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No hay clientes en este estado.</td></tr>`;
+  return `
+    <div class="topbar"><div class="client-title"><h1>Certificados MiPyME</h1><div class="meta"><span>Subí los PDF y el dashboard marca solo el tamaño de cada cliente</span></div></div>
+      <div class="topbar-actions"><label class="btn btn-accent" style="cursor:pointer;">⬆ Subir certificados (PDF)<input type="file" accept=".pdf,application/pdf" multiple style="display:none;" data-action="mipyme-file"></label></div></div>
+    <div style="display:flex;flex-direction:column;gap:16px;">${aviso}
+      <div class="card"><div class="card-body">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;"><span class="hint-sm">Estado:</span>${btn("todos", "Todos", filas.length)}${btn("vigente", "Vigentes", cnt("vigente"))}${btn("porvencer", "Por vencer", cnt("porvencer"))}${btn("vencido", "Vencidos", cnt("vencido"))}${btn("sin", "Sin certificado", cnt("sin"))}</div>
+        <div class="table-scroll"><table style="width:100%;min-width:0;"><tr><th style="text-align:left;">Cliente</th><th>CUIT</th><th>Categoría</th><th>Rubro</th><th>Vigente hasta</th><th>Estado</th><th></th></tr>${rows}</table></div>
+        <p class="hint-sm" style="margin:10px 0 0;">Podés subir varios PDF juntos: cada uno se asigna al cliente por su CUIT. Avisa ${MIPYME_ALERTA_DIAS} días antes del vencimiento. Si un certificado vence y no cargás el nuevo, se sigue usando su categoría pero queda marcado en rojo.</p>
+      </div></div></div>`;
+}
+
 function renderCalendarioView() {
   const vm = state.calMonth, fp = addMonths(vm, -1), y = periodYear(vm), mo = periodMonth(vm);
   const sinCal = !VENC_CAL[y];
@@ -4481,6 +4586,8 @@ function renderCalendarioView() {
     });
   });
   state.clients.forEach((c) => { if (nqnDdjjAplica(c, null)) nqnVencimientos(c).forEach((v) => { if (v.iso.slice(0, 7) === vm) (porDia[v.iso] = porDia[v.iso] || []).push({ c, k: "ddjjNqn", iso: v.iso, est: { pres: v.pres, status: v.pres ? "ok" : "falta" }, aj: false, anio: v.anio }); }); });
+  const certDia = {};
+  state.clients.forEach((c) => { const e = mipymeEstado(c); if (e.cert && e.cert.hasta.slice(0, 7) === vm) (certDia[e.cert.hasta] = certDia[e.cert.hasta] || []).push({ c, cert: e.cert }); });
   const hoy = hoyISO();
   if (!state.calDia || state.calDia.slice(0, 7) !== vm) state.calDia = hoy.slice(0, 7) === vm ? hoy : (Object.keys(porDia).sort()[0] || isoDate(y, mo, 1));
   const primero = (new Date(y, mo - 1, 1).getDay() + 6) % 7, dias = new Date(y, mo, 0).getDate();
@@ -4496,7 +4603,8 @@ function renderCalendarioView() {
       const aj = it.some((x) => x.aj);
       return `<span class="cchip cchip-${cls}" title="${TAX_LABEL[k]}: ${pres} de ${it.length} presentadas${aj ? " · lleva ajuste CM05" : ""}">${TAX_CORTO[k]} ${pres}/${it.length}${aj ? " ⚠" : ""}</span>`;
     }).join("");
-    celdas += `<button type="button" class="cal-c ${dow >= 5 ? "finde" : ""} ${iso === hoy ? "hoy" : ""} ${iso === state.calDia ? "sel" : ""}" data-action="cal-dia" data-iso="${iso}"><span class="cal-n">${d}</span>${chips}</button>`;
+    const chipCert = (certDia[iso] || []).length ? `<span class="cchip cchip-urg" title="Vence certificado MiPyME">📄 MiPyME ${certDia[iso].length}</span>` : "";
+    celdas += `<button type="button" class="cal-c ${dow >= 5 ? "finde" : ""} ${iso === hoy ? "hoy" : ""} ${iso === state.calDia ? "sel" : ""}" data-action="cal-dia" data-iso="${iso}"><span class="cal-n">${d}</span>${chips}${chipCert}</button>`;
   }
   const sel = (porDia[state.calDia] || []).slice().sort((a, b) => orden.indexOf(a.k) - orden.indexOf(b.k) || a.c.name.localeCompare(b.c.name, "es"));
   const selDias = diasHasta(state.calDia), selU = urgenciaDe(selDias);
@@ -4508,6 +4616,8 @@ function renderCalendarioView() {
         <span class="chip on">${TAX_LABEL[i.k]}</span>${i.aj ? `<span class="chip" style="border-color:var(--warn,#b45309);color:var(--warn,#b45309);" title="Los coeficientes nuevos del CM05 rigen desde este período">⚠ Lleva ajuste CM05</span>` : ""}
         <button type="button" class="est ${i.est.pres ? "est-ok" : i.est.status === "ok" ? "est-parcial" : "est-falta"}" style="margin-left:auto;" data-action="presentado-toggle" data-client="${i.c.id}" data-tax="${i.k}" data-period="${fp}" title="Click para cambiar">${i.est.pres ? "✓ " + (i.k === "mono" ? "VEP enviado" : "Presentada") : "○ Marcar como " + (i.k === "mono" ? "VEP enviado" : "presentada")}</button></div>`}`).join("")
     : `<p style="color:var(--muted);font-size:13px;margin:0;">No hay vencimientos de tus clientes este día.</p>`;
+  const certHtml = (certDia[state.calDia] || []).map((x) => `<div class="cal-item"><button type="button" class="linklike" data-action="nav-view" data-view="mipyme"><b>${escapeHtml(x.c.name)}</b></button><span class="chip on">Vence certificado MiPyME</span><span class="hint-sm">${mipymeCatNombre(x.cert.cat)} · ${escapeHtml(x.cert.sector || "")}</span></div>`).join("");
+  const detalleTotal = certHtml ? (sel.length ? detalle : "") + certHtml : detalle;
   return `
     <div class="topbar"><div class="client-title"><h1>Calendario de vencimientos</h1><div class="meta"><span>Vencen en ${MESES[mo - 1].toLowerCase()} ${y}</span><span>·</span><span>período fiscal ${periodLabel(fp)}</span></div></div>
       <div class="topbar-actions"><div class="period-nav"><button data-action="cal-prev">‹</button><span class="label">${periodLabel(vm)}</span><button data-action="cal-next">›</button></div></div></div>
@@ -4517,8 +4627,8 @@ function renderCalendarioView() {
         <div class="cal-grid">${["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map((n) => `<div class="cal-h">${n}</div>`).join("")}${celdas}</div>
         <p class="hint-sm" style="margin:6px 0 0;font-size:11.5px;">Cada etiqueta muestra presentadas / total: IVA, CM (Convenio Multilateral), IIBB (Local: Neuquén y Río Negro) y Mono (VEP). Verde: todo presentado · rojo: vencido · naranja: vence en ≤ 7 días.</p>
       </div></div>
-      <div class="card"><div class="card-head"><h3 style="text-transform:capitalize;">${fechaLarga}</h3><span class="hint u-${selU}">${(porDia[state.calDia] || []).length ? URG_ICON[selU] + " " + diasTexto(selDias) : ""}</span></div>
-        <div class="card-body">${detalle}</div></div>
+      <div class="card"><div class="card-head"><h3 style="text-transform:capitalize;">${fechaLarga}</h3><span class="hint u-${selU}">${((porDia[state.calDia] || []).length || (certDia[state.calDia] || []).length) ? URG_ICON[selU] + " " + diasTexto(selDias) : ""}</span></div>
+        <div class="card-body">${detalleTotal}</div></div>
     </div>`;
 }
 
@@ -5220,6 +5330,10 @@ document.addEventListener("click", (e) => {
   else if (a === "alic-esc-nqn") alicEscalaNqnCargar();
   else if (a === "alic-esc-nqn27") alicEscalaNqn2027Cargar();
     else if (a === "alic-tamano-auto") alicTamanoAuto();
+    else if (a === "mipyme-filtro") { state.mipymeFiltro = btn.dataset.f; render(); }
+    else if (a === "mipyme-abrir") { state.mipymeAbierto[btn.dataset.clientid] = !state.mipymeAbierto[btn.dataset.clientid]; render(); }
+    else if (a === "mipyme-cerrar-aviso") { state.mipymeMsg = null; render(); }
+    else if (a === "mipyme-borrar") { if (confirm("¿Borrar este certificado? No se puede deshacer.")) { mutateClient(btn.dataset.clientid, (c) => { c.mipyme.certs = (c.mipyme.certs || []).filter((x) => !((x.nro || "") === btn.dataset.nro && x.desde === btn.dataset.desde)); }); render(); } }
   else if (a === "alic-tramo-agregar") { alicEscDraftLeer(); state.escDraft.tramos.splice(state.escDraft.tramos.length - 1, 0, { hasta: "", alic: "" }); renderAlicEscModal(null, true); }
   else if (a === "alic-tramo-quitar") { alicEscDraftLeer(); state.escDraft.tramos.splice(Number(btn.dataset.idx), 1); renderAlicEscModal(null, true); }
   else if (a === "alic-esc-guardar") alicEscGuardar();
@@ -5262,6 +5376,7 @@ document.addEventListener("change", (e) => {
   const t = e.target, a = t.dataset && t.dataset.action;
   if (!a) return;
   if (a === "rntxt-inicio") { const v = parseInt(String(t.value).replace(/\D/g, ""), 10); state.rnInicio = state.rnInicio || {}; if (isNaN(v)) delete state.rnInicio[t.dataset.key]; else state.rnInicio[t.dataset.key] = v; render(); return; }
+  if (a === "mipyme-file") { const fs = Array.from(t.files || []); t.value = ""; if (fs.length) mipymeCargarArchivos(fs); return; }
   if (a === "rntxt-file") { const fs = Array.from(t.files || []); t.value = ""; rnTxtCargar(fs); return; }
   if (a === "import-compras-file") {
     const file = t.files && t.files[0];
@@ -7612,12 +7727,12 @@ function alicActividadPct(c, d, filas) {
 }
 function alicEscAlicTxt(c, d) {
   const anio = periodYear(state.alicDesde) - 1;
-  const act = () => { const v = alicActividadPct(c, d); return v === null || v === undefined ? "" : `<b>${fmtPctRaw(v)}%</b> `; };
-  if (!clienteCumple(c, d.req)) return `${act()}<span class="hint-sm">la de la actividad (no cumple)</span>`;
+  const act = () => { const v = alicActividadPct(c, d); return v === null || v === undefined ? "" : `<b>${fmtPctRaw(v)}%</b>`; };
+  if (!clienteCumple(c, d.req, state.alicDesde)) return `${act()}<div class="hint-sm">la de la actividad (no cumple)</div>`;
   const ing = ingresosJur(c, anio, d.jur);
   if (!ing) return `<span class="hint-sm">falta el ingreso</span>`;
   const r = alicDeTramos(d.tramos.map((t) => ({ hasta: String(t.hasta).trim() === "" ? null : num(t.hasta), alic: t.alic })), ing.monto);
-  return r === null ? `${act()}<span class="hint-sm">la de la actividad</span>` : `<b>${fmtPctRaw(r)}%</b>`;
+  return r === null ? `${act()}<div class="hint-sm">la de la actividad</div>` : `<b>${fmtPctRaw(r)}%</b>`;
 }
 function alicEscPreviewActualizar() {
   const d = state.escDraft; if (!d) return;
@@ -7661,7 +7776,7 @@ function alicTamanoAuto() {
   alicFilas(state.alicDesde).filter((f) => f.jur === jur).forEach((f) => f.clientes.forEach((ci) => ids.add(ci.id)));
   Array.from(ids).forEach((id) => {
     const c = getClient(id); if (!c) return;
-    if (c.tamano) { yaTenian++; return; }
+    if (c.tamano || mipymeCerts(c).length) { yaTenian++; return; }
     const r = mipymeEstimar(c);
     if (!r) { sinDatos++; return; }
     mutateClient(c.id, (cc) => { cc.tamanoInfo = r; if (r.tam !== "mediana") cc.tamano = r.tam; });
@@ -7670,6 +7785,14 @@ function alicTamanoAuto() {
   const t = document.getElementById("alic-esc-prev"); if (t) t.innerHTML = alicEscPreviewHtml();
   alicEscResaltar();
   showToast(n + " cliente" + (n === 1 ? "" : "s") + " marcado" + (n === 1 ? "" : "s") + (med ? " · " + med + " superan el tope de pequeña (siguen No PyME)" : "") + (sinDatos ? " · " + sinDatos + " sin ventas cargadas" : "") + (yaTenian ? " · " + yaTenian + " ya tenían tamaño" : "") + ". Revisalos contra el certificado.");
+}
+function mipymeTamanoCeldaHtml(c) {
+  const r = mipymeCertEn(c, state.alicDesde + "-01"), e = mipymeEstado(c);
+  if (!r) return `<span class="hint-sm">sin certificado a esa fecha</span>`;
+  const nom = `<b>${mipymeCatNombre(r.cert.cat)}</b>`;
+  if (r.vencido) return `${nom}<div class="hint-sm mp-bad">⛔ certificado vencido ${fechaIsoCorta(r.cert.hasta)}</div>`;
+  if (e.estado === "porvencer" || e.estado === "vencido") return `${nom}<div class="hint-sm mp-warn">⚠ vence ${fechaIsoCorta(e.cert.hasta)}</div>`;
+  return `${nom}<div class="hint-sm mp-ok">✔ certificado hasta ${fechaIsoCorta(r.cert.hasta)}</div>`;
 }
 function alicEscPreviewHtml() {
   const d = state.escDraft, anio = periodYear(state.alicDesde) - 1, ids = new Set();
@@ -7681,7 +7804,7 @@ function alicEscPreviewHtml() {
     const ing = ingresosJur(c, anio, d.jur);
     return `<tr data-cid="${c.id}"><td style="text-align:left;">${escapeHtml(c.name)}${c.tamanoInfo ? `<div class="hint-sm">${MIPYME_SECTOR_NOMBRE[c.tamanoInfo.sector]} · ventas prom. anuales $${fmtMoneyRaw(c.tamanoInfo.ventas)}${c.tamanoInfo.tam === "mediana" ? " · supera pequeña" : ""}</div>` : ""}</td>
       <td style="text-align:right;"><input type="text" inputmode="decimal" data-kind="money" data-action="alic-ingr" data-clientid="${c.id}" data-anio="${anio}" value="${ing && ing.manual ? escapeHtml(rawOrBlank(ing.monto, "money")) : ""}" placeholder="${ing ? escapeHtml(fmtMoneyRaw(ing.monto)) : "cargá el monto"}" style="width:130px;text-align:right;"></td>
-      ${cond ? `<td style="text-align:center;"><select data-action="alic-cli-tamano" data-clientid="${c.id}" style="width:96px;"><option value=""${!c.tamano ? " selected" : ""}>No PyME</option><option value="micro"${c.tamano === "micro" ? " selected" : ""}>Micro</option><option value="peq"${c.tamano === "peq" ? " selected" : ""}>Pequeña</option></select></td>` : ""}
+      ${cond ? (mipymeCerts(c).length ? `<td style="text-align:center;">${mipymeTamanoCeldaHtml(c)}</td>` : `<td style="text-align:center;"><select data-action="alic-cli-tamano" data-clientid="${c.id}" style="width:96px;"><option value=""${!c.tamano ? " selected" : ""}>No PyME</option><option value="micro"${c.tamano === "micro" ? " selected" : ""}>Micro</option><option value="peq"${c.tamano === "peq" ? " selected" : ""}>Pequeña</option></select></td>`) : ""}
       <td style="text-align:center;" class="esc-alic">${alicEscAlicTxt(c, d)}</td></tr>`;
   }).join("");
 }
@@ -7696,7 +7819,7 @@ function alicEscResaltar() {
   const d = state.escDraft; if (!d) return;
   const anio = periodYear(state.alicDesde) - 1, n = d.tramos.length, quien = d.tramos.map(() => []), filas = alicFilas(state.alicDesde);
   document.querySelectorAll("#alic-esc-prev tr[data-cid]").forEach((tr) => {
-    const c = getClient(tr.dataset.cid); if (!c || !clienteCumple(c, d.req)) return;
+    const c = getClient(tr.dataset.cid); if (!c || !clienteCumple(c, d.req, state.alicDesde)) return;
     const ing = ingresosJur(c, anio, d.jur); if (!ing) return;
     let idx = n - 1;
     for (let i = 0; i < n - 1; i++) { const h = String(d.tramos[i].hasta).trim(); if (h === "" || ing.monto <= num(h)) { idx = i; break; } }
