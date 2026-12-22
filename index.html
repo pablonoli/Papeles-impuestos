@@ -3105,6 +3105,34 @@ function renderIvaTab(client) {
 }
 
 // ---- IIBB Local ----
+// Alerta en la pestaña de IIBB del mes: si el cliente tiene alícuotas reducidas por tamaño (micro/pequeña) y el certificado MiPyME falta, venció o está por vencer
+function mipymeEscalasDe(client, period) {
+  const out = [];
+  const add = (jur, code) => { const tv = code ? alicTramosVig(jur, code, period) : null; if (tv && tv.req) out.push({ jur, code }); };
+  if (client.iibbLocal && client.iibbLocal.enabled) (client.iibbLocal.activities || []).forEach((a) => add(client.iibbLocal.jurisdiccion, a.code));
+  if (client.iibbCM && client.iibbCM.enabled) (client.iibbCM.jurisdictions || []).forEach((j) => (client.iibbCM.activities || []).forEach((a) => add(j.name, a.code)));
+  return out;
+}
+function mipymeAlertaIibbHtml(client, period) {
+  if (!mipymeEscalasDe(client, period).length) return "";
+  const certs = mipymeCerts(client), r = mipymeCertEn(client, period + "-01");
+  let titulo = "", det = "", rojo = false;
+  if (!certs.length) {
+    const t = client.tamano; rojo = !t;
+    titulo = "No cargaste el certificado MiPyME de este cliente";
+    det = t ? `Las alícuotas reducidas de IIBB se calculan con el tamaño cargado a mano (${mipymeCatNombre(t)}). Subí el certificado para confirmarlo.` : `Se está tomando "No PyME", así que se aplica la alícuota general. Si el cliente es PyME, las alícuotas de IIBB podrían estar mal.`;
+  } else if (!r) return "";
+  else if (r.vencido) {
+    rojo = true; titulo = `El certificado MiPyME venció el ${fechaIsoCorta(r.cert.hasta)} y no hay uno nuevo cargado`;
+    det = `Se sigue usando la categoría ${mipymeCatNombre(r.cert.cat)}, pero si cambió, las alícuotas de IIBB podrían estar mal.`;
+  } else {
+    const [y, m] = period.split("-").map(Number), dias = Math.round((new Date(...r.cert.hasta.split("-").map((v, i) => (i === 1 ? Number(v) - 1 : Number(v)))) - new Date(y, m - 1, 1)) / 86400000);
+    if (dias > MIPYME_ALERTA_DIAS) return "";
+    titulo = `El certificado MiPyME vence el ${fechaIsoCorta(r.cert.hasta)}`;
+    det = "Renovalo y cargá el nuevo PDF: si cambia la categoría, cambian las alícuotas de IIBB.";
+  }
+  return `<div class="warn-banner" ${rojo ? `style="border-color:var(--pagar);color:var(--pagar);background:var(--pagar-soft);"` : ""}><div class="wb-text"><b>${rojo ? "⛔" : "⚠"} ${escapeHtml(titulo)}</b><div style="margin-top:3px;font-size:12.5px;">${escapeHtml(det)}</div></div><div class="wb-actions"><button type="button" class="btn btn-sm" data-action="nav-view" data-view="mipyme">${certs.length ? "Ver certificados" : "Subir certificado"}</button></div></div>`;
+}
 function renderIibbLocalTab(client) {
   const period = state.currentPeriod;
   const r = calcIibbLocalFor(client, period);
@@ -3159,6 +3187,7 @@ function renderIibbLocalTab(client) {
 
   return `
     <div style="display:flex;flex-direction:column;gap:16px;">
+      ${mipymeAlertaIibbHtml(client, period)}
       <div class="card">
         <div class="card-head"><h3>Actividades — Ventas netas (según libro IVA Ventas)</h3></div>
         <div class="card-body">
@@ -3262,6 +3291,7 @@ function renderIibbCMTab(client) {
 
   return `
     <div style="display:flex;flex-direction:column;gap:16px;">
+      ${mipymeAlertaIibbHtml(client, period)}
       ${cmEncuadreBannerHtml(client)}
       ${cm05PresentacionHtml(client, period)}
       ${cm05CardHtml(client, period)}
