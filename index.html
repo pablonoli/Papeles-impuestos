@@ -4530,7 +4530,40 @@ const TAX_CORTO = { iva: "IVA", iibbLocal: "IIBB", iibbCM: "CM", mono: "Mono", d
 // ---------------------------------------------------------------------
 // Certificados MiPyME (PDF del Registro de Empresas MiPyME)
 // ---------------------------------------------------------------------
-state.mipymeFiltro = "todos"; state.mipymeAbierto = {}; state.mipymeMsg = null;
+state.mipymeFiltro = "todos"; state.mipymeAbierto = {}; state.mipymeMsg = null; state.mipymePdfs = null;
+// Los PDF de los certificados se guardan en este navegador (IndexedDB): pesan ~350 KB cada uno y no entran en el almacenamiento común ni en la sincronización.
+function mipymeIdb() {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open("papeles-pdf", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("certs");
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  });
+}
+async function mipymeIdbOp(modo, fn) {
+  const db = await mipymeIdb();
+  return new Promise((ok, no) => { const t = db.transaction("certs", modo), req = fn(t.objectStore("certs")); t.oncomplete = () => { db.close(); ok(req && req.result); }; t.onerror = () => { db.close(); no(t.error); }; });
+}
+function mipymePdfKey(clientId, x) { return "mipyme|" + clientId + "|" + (x.nro || "") + "|" + x.desde; }
+async function mipymePdfGuardar(clientId, x, file) {
+  try { await mipymeIdbOp("readwrite", (st) => st.put(file, mipymePdfKey(clientId, x))); state.mipymePdfs = state.mipymePdfs || new Set(); state.mipymePdfs.add(mipymePdfKey(clientId, x)); } catch (e) { /* sin almacenamiento disponible: el certificado igual queda cargado */ }
+}
+async function mipymePdfBorrar(clientId, x) { try { await mipymeIdbOp("readwrite", (st) => st.delete(mipymePdfKey(clientId, x))); if (state.mipymePdfs) state.mipymePdfs.delete(mipymePdfKey(clientId, x)); } catch (e) {} }
+function mipymePdfTiene(clientId, x) { return !!(state.mipymePdfs && state.mipymePdfs.has(mipymePdfKey(clientId, x))); }
+async function mipymePdfCargarClaves() {
+  if (state.mipymePdfs) return;
+  state.mipymePdfs = new Set();
+  try { const ks = await mipymeIdbOp("readonly", (st) => st.getAllKeys()); (ks || []).forEach((k) => state.mipymePdfs.add(k)); } catch (e) {}
+  if (state.view === "mipyme") render();
+}
+async function mipymePdfDescargar(clientId, nro, desde) {
+  const c = getClient(clientId), x = mipymeCerts(c).find((y) => (y.nro || "") === nro && y.desde === desde);
+  if (!x) return;
+  let blob = null; try { blob = await mipymeIdbOp("readonly", (st) => st.get(mipymePdfKey(clientId, x))); } catch (e) {}
+  if (!blob) { showToast("Este PDF no está guardado en este navegador. Volvé a subirlo desde 'Subir certificados'."); return; }
+  const a = document.createElement("a"), u = URL.createObjectURL(blob);
+  a.href = u; a.download = "Certificado MiPyME - " + c.name.replace(/[\\/:*?"<>|]/g, " ") + " - hasta " + x.hasta + ".pdf";
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+}
 function mipymeParseTexto(txt) {
   const lineas = txt.split("\n").map((l) => l.trim()).filter(Boolean);
   const val = (re) => { for (const l of lineas) { const m = l.match(re); if (m) return m[1].trim(); } return ""; };
@@ -4554,13 +4587,14 @@ async function mipymeCargarArchivos(files) {
       if (!d.cuit || !d.cat || !d.desde || !d.hasta) { res.error.push(f.name); continue; }
       const cli = state.clients.find((c) => String(c.cuit || "").replace(/\D/g, "") === d.cuit);
       if (!cli) { res.sinCliente.push(`${d.razon || f.name} (CUIT ${d.cuit})`); continue; }
-      const ya = mipymeCerts(cli).some((x) => (d.nro && x.nro === d.nro) || (x.desde === d.desde && x.hasta === d.hasta));
-      if (ya) { res.repetidos.push(cli.name); continue; }
+      const ya = mipymeCerts(cli).find((x) => (d.nro && x.nro === d.nro) || (x.desde === d.desde && x.hasta === d.hasta));
+      if (ya) { await mipymePdfGuardar(cli.id, ya, f); res.repetidos.push(cli.name); continue; }
       mutateClient(cli.id, (c) => { c.mipyme = c.mipyme || { certs: [] }; c.mipyme.certs.push({ nro: d.nro, cat: d.cat, catTxt: d.catTxt, sector: d.sector, emision: d.emision, desde: d.desde, hasta: d.hasta, razon: d.razon }); });
+      await mipymePdfGuardar(cli.id, { nro: d.nro, desde: d.desde }, f);
       res.ok.push(`${cli.name}: ${mipymeCatNombre(d.cat)} · ${d.sector} · hasta ${fechaIsoCorta(d.hasta)}`);
     } catch (e) { res.error.push(f.name); }
   }
-  state.mipymeMsg = res; render();
+  state.mipymeMsg = res; state.mipymePdfs = state.mipymePdfs || new Set(); render();
   showToast(res.ok.length + " certificado" + (res.ok.length === 1 ? "" : "s") + " cargado" + (res.ok.length === 1 ? "" : "s") + (res.sinCliente.length || res.error.length ? " · hay avisos arriba" : ""));
 }
 function mipymePill(est, dias) {
@@ -4570,7 +4604,13 @@ function mipymePill(est, dias) {
 function mipymeAlertas() {
   return state.clients.map((c) => ({ c, e: mipymeEstado(c) })).filter((x) => x.e.estado === "porvencer" || x.e.estado === "vencido").sort((a, b) => a.e.dias - b.e.dias);
 }
+function mipymePdfBtn(c, x) {
+  return mipymePdfTiene(c.id, x)
+    ? `<button type="button" class="btn btn-sm" data-action="mipyme-pdf" data-clientid="${c.id}" data-nro="${escapeHtml(x.nro || "")}" data-desde="${x.desde}" title="Descargar el PDF del certificado">⬇ PDF</button>`
+    : `<span class="hint-sm" title="El PDF no está guardado en este navegador. Volvé a subirlo para poder descargarlo.">sin PDF</span>`;
+}
 function renderMipymeView() {
+  mipymePdfCargarClaves();
   const filas = state.clients.map((c) => ({ c, e: mipymeEstado(c) })).sort((a, b) => a.c.name.localeCompare(b.c.name, "es"));
   const cnt = (k) => filas.filter((f) => f.e.estado === k).length, fl = state.mipymeFiltro;
   const btn = (k, l, n) => `<button type="button" class="btn btn-sm ${fl === k ? "btn-accent" : ""}" data-action="mipyme-filtro" data-f="${k}">${l} ${n}</button>`;
@@ -4584,20 +4624,21 @@ function renderMipymeView() {
       <div><button type="button" class="btn btn-sm" data-action="mipyme-cerrar-aviso">Cerrar aviso</button></div></div></div>` : "";
   const rows = lista.map(({ c, e }) => {
     const sin = e.estado === "sin", abierto = !!state.mipymeAbierto[c.id];
-    const hist = abierto ? mipymeCerts(c).reverse().map((x) => `<tr style="background:var(--surface-2);"><td style="text-align:left;padding-left:22px;" colspan="2"><span class="hint-sm">Registro ${escapeHtml(x.nro || "—")} · emitido ${fechaIsoCorta(x.emision) || "—"}</span></td><td style="text-align:center;">${mipymeCatNombre(x.cat)}</td><td style="text-align:center;">${escapeHtml(x.sector || "")}</td><td style="text-align:center;">${fechaIsoCorta(x.desde)} a ${fechaIsoCorta(x.hasta)}</td><td></td><td style="text-align:center;"><button type="button" class="btn btn-ghost btn-danger btn-sm" data-action="mipyme-borrar" data-clientid="${c.id}" data-nro="${escapeHtml(x.nro || "")}" data-desde="${x.desde}" title="Borrar este certificado">✕</button></td></tr>`).join("") : "";
+    const hist = abierto ? mipymeCerts(c).reverse().map((x) => `<tr style="background:var(--surface-2);"><td style="text-align:left;padding-left:22px;" colspan="2"><span class="hint-sm">Registro ${escapeHtml(x.nro || "—")} · emitido ${fechaIsoCorta(x.emision) || "—"}</span></td><td style="text-align:center;">${mipymeCatNombre(x.cat)}</td><td style="text-align:center;">${escapeHtml(x.sector || "")}</td><td style="text-align:center;">${fechaIsoCorta(x.desde)} a ${fechaIsoCorta(x.hasta)}</td><td></td><td style="text-align:center;">${mipymePdfBtn(c, x)}</td><td style="text-align:center;"><button type="button" class="btn btn-ghost btn-danger btn-sm" data-action="mipyme-borrar" data-clientid="${c.id}" data-nro="${escapeHtml(x.nro || "")}" data-desde="${x.desde}" title="Borrar este certificado">✕</button></td></tr>`).join("") : "";
     return `<tr><td style="text-align:left;"><b>${escapeHtml(c.name)}</b></td>
       <td style="text-align:center;">${c.cuit ? escapeHtml(c.cuit) : `<span class="hint-sm">CUIT sin cargar</span>`}</td>
       <td style="text-align:center;">${sin ? "—" : mipymeCatNombre(e.cert.cat)}</td><td style="text-align:center;">${sin ? "—" : escapeHtml(e.cert.sector || "—")}</td>
       <td style="text-align:center;">${sin ? "—" : fechaIsoCorta(e.cert.hasta)}</td><td style="text-align:center;">${mipymePill(e.estado, e.dias)}</td>
+      <td style="text-align:center;">${sin ? "" : mipymePdfBtn(c, e.cert)}</td>
       <td style="text-align:center;">${sin ? "" : `<button type="button" class="btn btn-sm" data-action="mipyme-abrir" data-clientid="${c.id}">${abierto ? "Ocultar" : "Historial"}</button>`}</td></tr>${hist}`;
-  }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No hay clientes en este estado.</td></tr>`;
+  }).join("") || `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No hay clientes en este estado.</td></tr>`;
   return `
     <div class="topbar"><div class="client-title"><h1>Certificados MiPyME</h1><div class="meta"><span>Subí los PDF y el dashboard marca solo el tamaño de cada cliente</span></div></div>
       <div class="topbar-actions"><label class="btn btn-accent" style="cursor:pointer;">⬆ Subir certificados (PDF)<input type="file" accept=".pdf,application/pdf" multiple style="display:none;" data-action="mipyme-file"></label></div></div>
     <div style="display:flex;flex-direction:column;gap:16px;">${aviso}
       <div class="card"><div class="card-body">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;"><span class="hint-sm">Estado:</span>${btn("todos", "Todos", filas.length)}${btn("vigente", "Vigentes", cnt("vigente"))}${btn("porvencer", "Por vencer", cnt("porvencer"))}${btn("vencido", "Vencidos", cnt("vencido"))}${btn("sin", "Sin certificado", cnt("sin"))}</div>
-        <div class="table-scroll"><table style="width:100%;min-width:0;"><tr><th style="text-align:left;">Cliente</th><th>CUIT</th><th>Categoría</th><th>Rubro</th><th>Vigente hasta</th><th>Estado</th><th></th></tr>${rows}</table></div>
+        <div class="table-scroll"><table style="width:100%;min-width:0;"><tr><th style="text-align:left;">Cliente</th><th>CUIT</th><th>Categoría</th><th>Rubro</th><th>Vigente hasta</th><th>Estado</th><th>PDF</th><th></th></tr>${rows}</table></div>
         <p class="hint-sm" style="margin:10px 0 0;">Podés subir varios PDF juntos: cada uno se asigna al cliente por su CUIT. Avisa ${MIPYME_ALERTA_DIAS} días antes del vencimiento. Si un certificado vence y no cargás el nuevo, se sigue usando su categoría pero queda marcado en rojo.</p>
       </div></div></div>`;
 }
@@ -5361,9 +5402,10 @@ document.addEventListener("click", (e) => {
   else if (a === "alic-esc-nqn27") alicEscalaNqn2027Cargar();
     else if (a === "alic-tamano-auto") alicTamanoAuto();
     else if (a === "mipyme-filtro") { state.mipymeFiltro = btn.dataset.f; render(); }
+    else if (a === "mipyme-pdf") mipymePdfDescargar(btn.dataset.clientid, btn.dataset.nro, btn.dataset.desde);
     else if (a === "mipyme-abrir") { state.mipymeAbierto[btn.dataset.clientid] = !state.mipymeAbierto[btn.dataset.clientid]; render(); }
     else if (a === "mipyme-cerrar-aviso") { state.mipymeMsg = null; render(); }
-    else if (a === "mipyme-borrar") { if (confirm("¿Borrar este certificado? No se puede deshacer.")) { mutateClient(btn.dataset.clientid, (c) => { c.mipyme.certs = (c.mipyme.certs || []).filter((x) => !((x.nro || "") === btn.dataset.nro && x.desde === btn.dataset.desde)); }); render(); } }
+    else if (a === "mipyme-borrar") { if (confirm("¿Borrar este certificado? No se puede deshacer.")) { const cx = getClient(btn.dataset.clientid), xx = mipymeCerts(cx).find((x) => (x.nro || "") === btn.dataset.nro && x.desde === btn.dataset.desde); if (xx) mipymePdfBorrar(cx.id, xx); mutateClient(btn.dataset.clientid, (c) => { c.mipyme.certs = (c.mipyme.certs || []).filter((x) => !((x.nro || "") === btn.dataset.nro && x.desde === btn.dataset.desde)); }); render(); } }
   else if (a === "alic-tramo-agregar") { alicEscDraftLeer(); state.escDraft.tramos.splice(state.escDraft.tramos.length - 1, 0, { hasta: "", alic: "" }); renderAlicEscModal(null, true); }
   else if (a === "alic-tramo-quitar") { alicEscDraftLeer(); state.escDraft.tramos.splice(Number(btn.dataset.idx), 1); renderAlicEscModal(null, true); }
   else if (a === "alic-esc-guardar") alicEscGuardar();
