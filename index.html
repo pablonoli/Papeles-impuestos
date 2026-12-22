@@ -7655,7 +7655,7 @@ function alicTamanoAuto() {
 }
 function alicEscPreviewHtml() {
   const d = state.escDraft, anio = periodYear(state.alicDesde) - 1, ids = new Set();
-  alicFilas(state.alicDesde).filter((f) => f.jur === d.jur && d.codes.includes(f.code)).forEach((f) => f.clientes.forEach((ci) => ids.add(ci.id)));
+  alicFilas(state.alicDesde).filter((f) => f.jur === d.jur && (d.fromCode ? f.code === d.fromCode : d.codes.includes(f.code))).forEach((f) => f.clientes.forEach((ci) => ids.add(ci.id)));
   const cl = Array.from(ids).map(getClient).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, "es"));
   if (!cl.length) return `<tr><td class="hint-sm" colspan="4">Ningún cliente tiene estas actividades.</td></tr>`;
   const cond = d.req !== "";
@@ -7705,7 +7705,7 @@ function renderAlicEscModal(key, keepDraft) {
         <div><h4 class="subhead" style="margin:0 0 4px;">Actividades que usan esta escala</h4>
           <div style="max-height:130px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;">${chips || `<span class="hint-sm">No hay actividades de ${escapeHtml(d.jur)} cargadas.</span>`}</div>
           ${extra ? `<p class="hint-sm" style="margin:4px 0 0;">Además incluye ${extra} código${extra === 1 ? "" : "s"} de la ley que ningún cliente usa hoy.</p>` : ""}</div>
-        <div class="subsection" style="margin:0;"><h4 class="subhead">Qué le corresponde a cada cliente</h4>
+        <div class="subsection" style="margin:0;"><h4 class="subhead">Qué le corresponde a cada cliente${d.fromCode ? ` con la actividad ${escapeHtml(d.fromCode)}` : ""}</h4>
           <p class="hint-sm" style="margin:0 0 6px;">Si no hay datos de ${anio}, cargá el ingreso acá.</p>
           ${d.req !== "" ? `<button class="btn btn-sm" style="margin:0 0 6px;" data-action="alic-tamano-auto">Marcar Micro / Pequeña según ventas (todos los clientes de ${escapeHtml(d.jur)})</button>` : ""}
           <table style="min-width:0;width:100%;" id="alic-esc-prev">${alicEscPreviewHtml()}</table></div>
