@@ -309,6 +309,9 @@
   td:first-child{ background:var(--surface); }
   th:first-child{ background:var(--surface); }
   td{ text-align:right; font-size:12.5px; }
+  #alic-esc-prev{ table-layout:fixed; min-width:0; }
+  #alic-esc-prev th, #alic-esc-prev td{ white-space:normal; overflow-wrap:anywhere; padding:7px 6px; }
+  #modal-root .modal table th{ white-space:normal; }
   td:first-child{ font-size:12.5px; color:var(--ink); white-space:normal; min-width:170px; }
   tr:last-child td{ border-bottom:none; }
   tr.total-row td{ font-weight:700; border-top:1.5px solid var(--ink); border-bottom:none; }
@@ -7928,13 +7931,21 @@ function alicEscPreviewHtml() {
   const cl = Array.from(ids).map(getClient).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, "es"));
   if (!cl.length) return `<tr><td class="hint-sm" colspan="4">Ningún cliente tiene estas actividades.</td></tr>`;
   const cond = d.req !== "";
-  return `<tr><th style="text-align:left;">Cliente</th><th>Ingresos ${escapeHtml(d.jur)} ${anio}</th>${cond ? "<th>Tamaño</th>" : ""}<th>Alícuota</th></tr>` + cl.map((c) => {
+  const col = (w) => `<col style="width:${w}%;">`;
+  const aviso = alicEscAvisoDistintas(cl, d);
+  return `<colgroup>${cond ? col(30) + col(26) + col(25) + col(19) : col(40) + col(32) + col(28)}</colgroup><tr><th style="text-align:left;">Cliente</th><th>Ingresos ${escapeHtml(d.jur)} ${anio}</th>${cond ? "<th>Tamaño</th>" : ""}<th>Alícuota</th></tr>` + cl.map((c) => {
     const ing = ingresosJur(c, anio, d.jur);
     return `<tr data-cid="${c.id}"><td style="text-align:left;">${escapeHtml(c.name)}${c.tamanoInfo ? `<div class="hint-sm">${MIPYME_SECTOR_NOMBRE[c.tamanoInfo.sector]} · ventas prom. anuales $${fmtMoneyRaw(c.tamanoInfo.ventas)}${c.tamanoInfo.tam === "mediana" ? " · supera pequeña" : ""}</div>` : ""}</td>
-      <td style="text-align:right;"><input type="text" inputmode="decimal" data-kind="money" data-action="alic-ingr" data-clientid="${c.id}" data-anio="${anio}" value="${ing && ing.manual ? escapeHtml(rawOrBlank(ing.monto, "money")) : ""}" placeholder="${ing ? escapeHtml(fmtMoneyRaw(ing.monto)) : "cargá el monto"}" style="width:130px;text-align:right;"></td>
+      <td style="text-align:right;"><input type="text" inputmode="decimal" data-kind="money" data-action="alic-ingr" data-clientid="${c.id}" data-anio="${anio}" value="${ing && ing.manual ? escapeHtml(rawOrBlank(ing.monto, "money")) : ""}" placeholder="${ing ? escapeHtml(fmtMoneyRaw(ing.monto)) : "cargá el monto"}" style="width:100%;min-width:0;text-align:right;"></td>
       ${cond ? (mipymeCerts(c).length ? `<td style="text-align:center;">${mipymeTamanoCeldaHtml(c)}</td>` : `<td style="text-align:center;"><select data-action="alic-cli-tamano" data-clientid="${c.id}" style="width:96px;"><option value=""${!c.tamano ? " selected" : ""}>No PyME</option><option value="micro"${c.tamano === "micro" ? " selected" : ""}>Micro</option><option value="peq"${c.tamano === "peq" ? " selected" : ""}>Pequeña</option></select></td>`) : ""}
       <td style="text-align:center;" class="esc-alic">${alicEscAlicTxt(c, d)}</td></tr>`;
-  }).join("");
+  }).join("") + (aviso ? `<tr><td colspan="${cond ? 4 : 3}" style="text-align:left;white-space:normal;">${aviso}</td></tr>` : "");
+}
+// Avisa si los clientes de esta actividad tienen cargada una alícuota distinta (la "de la actividad" no es la misma para todos)
+function alicEscAvisoDistintas(cl, d) {
+  const filas = alicFilas(state.alicDesde), vals = cl.map((c) => ({ name: c.name, v: alicActividadPct(c, d, filas) })).filter((x) => x.v !== null && x.v !== undefined);
+  if (new Set(vals.map((x) => Math.round(x.v * 1000))).size < 2) return "";
+  return `<div style="margin:6px 0 0;font-size:12px;line-height:1.45;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);border-radius:10px;padding:8px 10px;display:block;">⚠ Estos clientes tienen cargada una alícuota <b>distinta</b> para esta actividad: ${vals.map((x) => escapeHtml(x.name) + " " + fmtPctRaw(x.v) + "%").join(" · ")}. Los tramos con alícuota cargada se aplican igual a todos; en los que quedan sin alícuota rige la de cada cliente. Si la ley fija una sola, cargala en la columna "Nueva" de la pantalla.</div>`;
 }
 function alicEscEtiqueta(d, i) {
   // Columna "Desde" del cuadro de tramos: el tope del tramo anterior (sin centavos)
@@ -7960,8 +7971,8 @@ function alicEscResaltar() {
     Array.from(tr.children).forEach((c, k) => { c.style.background = on ? "rgba(34,197,94,.20)" : ""; c.style.boxShadow = on && k === 0 ? "inset 4px 0 0 #22c55e" : ""; });
     const td = tr.querySelector(".tr-quien"); if (!td) return;
     const abierto = !!(td.querySelector("details") && td.querySelector("details").open);
-    const item = (x) => escapeHtml(x.name) + (x.pct ? ` · <b>${x.pct}</b> <span style="font-weight:400;">(la de la actividad)</span>` : "");
-    td.innerHTML = !on ? "" : l.length === 1 ? item(l[0]) : `<details${abierto ? " open" : ""}><summary style="cursor:pointer;">${l.length} clientes</summary><div style="font-weight:500;margin-top:3px;line-height:1.5;">${l.map(item).join("<br>")}</div></details>`;
+    const item = (x) => `<div style="margin-bottom:3px;">${escapeHtml(x.name)}${x.pct ? `<div><b>${x.pct}</b> <span style="font-weight:400;">(la de la actividad)</span></div>` : ""}</div>`;
+    td.innerHTML = !on ? "" : l.length === 1 ? item(l[0]) : `<details${abierto ? " open" : ""}><summary style="cursor:pointer;">${l.length} clientes</summary><div style="font-weight:500;margin-top:3px;line-height:1.4;">${l.map(item).join("")}</div></details>`;
   });
 }
 function renderAlicEscModal(key, keepDraft) {
@@ -7975,10 +7986,10 @@ function renderAlicEscModal(key, keepDraft) {
   const otras = Object.values(getExtras().alicEscalas).filter((x) => x.jur === d.jur);
   const rows = d.tramos.map((t, i) => {
     const ultimo = i === n - 1;
-    return `<tr data-tr="${i}"><td style="text-align:left;"><span data-lbl="${i}">${alicEscEtiqueta(d, i)}</span></td>
-      <td style="text-align:left;">${ultimo ? `<span class="hint-sm">en adelante</span>` : `<input type="text" inputmode="decimal" data-kind="money" data-action="alic-tramo-hasta" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.hasta, "money"))}" placeholder="$ monto" style="width:140px;text-align:right;">`}</td>
-      <td style="text-align:center;"><span class="pct-field"><input type="text" inputmode="decimal" data-kind="percent" data-action="alic-tramo-alic" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.alic, "percent"))}" placeholder="${ultimo ? "—" : "0"}" style="width:76px;"><span class="pct-suffix">%</span></span></td>
-      <td class="tr-quien" style="text-align:left;font-size:12px;font-weight:600;color:#16a34a;"></td>
+    return `<tr data-tr="${i}"><td style="text-align:left;"><span data-lbl="${i}" style="white-space:nowrap;">${alicEscEtiqueta(d, i)}</span></td>
+      <td style="text-align:left;">${ultimo ? `<span class="hint-sm">en adelante</span>` : `<input type="text" inputmode="decimal" data-kind="money" data-action="alic-tramo-hasta" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.hasta, "money"))}" placeholder="$ monto" style="width:100%;max-width:140px;text-align:right;padding-left:6px;padding-right:6px;">`}</td>
+      <td style="text-align:center;"><span class="pct-field"><input type="text" inputmode="decimal" data-kind="percent" data-action="alic-tramo-alic" data-idx="${i}" value="${escapeHtml(rawOrBlank(t.alic, "percent"))}" placeholder="${ultimo ? "—" : "0"}" style="width:64px;"><span class="pct-suffix">%</span></span></td>
+      <td class="tr-quien" style="text-align:left;font-size:12px;font-weight:600;color:#16a34a;white-space:normal;overflow-wrap:anywhere;word-break:break-word;"></td>
       <td style="text-align:center;">${!ultimo && n > 2 ? `<button class="btn btn-ghost btn-danger btn-sm" data-action="alic-tramo-quitar" data-idx="${i}">✕</button>` : ""}</td></tr>`;
   }).join("");
   const chips = filas.map((f) => { const es = alicEscalaDe(f.jur, f.code), otra = es && es.id !== d.id; return `<label style="display:flex;gap:6px;align-items:flex-start;font-size:12.5px;padding:2px 0;"><input type="checkbox" data-action="alic-esc-code" data-code="${escapeHtml(f.code)}"${d.codes.includes(f.code) ? " checked" : ""}><span><b>${escapeHtml(f.code)}</b> ${escapeHtml((f.desc || "").slice(0, 70))}${otra ? ` <span class="hint-sm">(hoy en ${escapeHtml(es.nombre)})</span>` : ""}</span></label>`; }).join("");
@@ -7992,7 +8003,7 @@ function renderAlicEscModal(key, keepDraft) {
         <div class="field"><label>¿A qué clientes alcanza?</label><select data-action="alic-esc-req"><option value=""${d.req === "" ? " selected" : ""}>A todos</option><option value="micro"${d.req === "micro" ? " selected" : ""}>Sólo microempresas (Ley 25.300)</option><option value="micropeq"${d.req === "micropeq" ? " selected" : ""}>Micro o pequeñas empresas (Ley 25.300)</option></select></div>
         <div>
           <h4 class="subhead" style="margin:0 0 6px;">Alícuota según ingresos del ejercicio ${anio}</h4>
-          <table style="min-width:0;width:100%;table-layout:fixed;"><colgroup><col style="width:150px;"><col style="width:160px;"><col style="width:100px;"><col><col style="width:40px;"></colgroup><tr><th style="text-align:left;">Desde</th><th style="text-align:left;">Hasta</th><th>Alícuota</th><th style="text-align:left;">Le corresponde a</th><th></th></tr>${rows}</table>
+          <table style="min-width:0;width:100%;table-layout:fixed;"><colgroup><col style="width:118px;"><col style="width:152px;"><col style="width:80px;"><col><col style="width:30px;"></colgroup><tr><th style="text-align:left;">Desde</th><th style="text-align:left;">Hasta</th><th>Alícuota</th><th style="text-align:left;">Le corresponde a</th><th></th></tr>${rows}</table>
           <p class="hint-sm" style="margin:6px 0 0;">Si el último tramo queda sin alícuota, se aplica la de la actividad.</p>
           <button class="btn btn-sm" style="margin-top:6px;" data-action="alic-tramo-agregar">+ Agregar tramo</button></div>
         <div class="subsection" style="margin:0;"><h4 class="subhead">Qué le corresponde a cada cliente${d.fromCode ? ` con la actividad ${escapeHtml(d.fromCode)}` : ""}</h4>
