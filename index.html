@@ -1763,13 +1763,27 @@ function alicDeTramos(tramos, ingresos) {
   const hit = t.find((x) => vacio(x.hasta) || ingresos <= num(x.hasta));
   return hit && !vacio(hit.alic) ? num(hit.alic) : null;
 }
-function alicElegir(client, tv, exp, period, base, jur) {
+// Alícuota general (la de la actividad) que rige cuando no corresponde ningún tramo de la escala (superó el último tope, o no es micro/pequeña).
+// En Neuquén (Ley 3589, desde 2027-01) sale de la propia ley, así no queda la que cada cliente tenía cargada de antes:
+// comercio minorista (ap. 2) y reparaciones/otros servicios (ap. 6) 5 %; hotelería, restaurantes, salud, educación y profesionales (ap. 5) 4 %.
+function nqnGeneral2027(code) {
+  if (NQN_AP5_2027.split(" ").includes(code)) return 4;
+  if (code === "451211" || code === "451291") return undefined; // vehículos usados: 1,5 % salvo art. 199 del Código Fiscal (se carga a mano)
+  return 5;
+}
+function alicActividadVigente(jur, code, period, exp, base) {
+  if (period && period >= "2027-01" && code && jurCanon(jur) === "Neuquén" && alicEscalaDe(jur, code) && !(exp && (exp.forzada || exp.desde >= "2027-01"))) {
+    const g = nqnGeneral2027(code); if (g !== undefined) return g;
+  }
+  return exp ? exp.valor : base;
+}
+function alicElegir(client, tv, exp, period, base, jur, code) {
   if (tv && client && clienteCumple(client, tv.req, period) && !(exp && exp.forzada && exp.desde >= tv.desde)) {
     const ing = ingresosJur(client, periodYear(period || todayPeriod()) - 1, jur);
     const r = ing ? alicDeTramos(tv.tramos, ing.monto) : null;
     if (r !== null) return r;
   }
-  return exp ? exp.valor : base;
+  return alicActividadVigente(jur, code, period, exp, base);
 }
 function alicCM(client, jurName, code, period, sinEscala) {
   const vigs = (client.iibbCM.alicVig || []).filter((v) => v.desde && (!period || v.desde <= period)).sort((a, b) => b.desde.localeCompare(a.desde));
@@ -1779,14 +1793,14 @@ function alicCM(client, jurName, code, period, sinEscala) {
     if (x !== undefined && x !== null && x !== "") { exp = { desde: v.desde, valor: num(x), forzada: !!(v.forzar && v.forzar[jurName] && v.forzar[jurName][code]) }; break; }
   }
   const j = (client.iibbCM.jurisdictions || []).find((y) => y.name === jurName);
-  return alicElegir(client, sinEscala ? null : alicTramosVig(jurName, code, period), exp, period, num(j && j.alicuotas && j.alicuotas[code]), jurName);
+  return alicElegir(client, sinEscala ? null : alicTramosVig(jurName, code, period), exp, period, num(j && j.alicuotas && j.alicuotas[code]), jurName, code);
 }
 function alicLocal(a, period, client, sinEscala) {
   const vigs = (a.alicHist || []).filter((v) => v.desde && (!period || v.desde <= period)).sort((x, y) => y.desde.localeCompare(x.desde));
   const exp = vigs.length ? { desde: vigs[0].desde, valor: num(vigs[0].valor), forzada: !!vigs[0].forzada } : null;
   const jur = client && client.iibbLocal && client.iibbLocal.jurisdiccion;
   const tv = client && a.code && !sinEscala ? alicTramosVig(jur, a.code, period) : null;
-  return alicElegir(client, tv, exp, period, num(a.alicuota), jur);
+  return alicElegir(client, tv, exp, period, num(a.alicuota), jur, a.code);
 }
 
 // Qué fracción de la base nacional de una actividad le corresponde a una
@@ -7859,11 +7873,11 @@ function alicActividadPct(c, d, filas) {
 function alicEscAlicTxt(c, d) {
   const anio = periodYear(state.alicDesde) - 1;
   const act = () => { const v = alicActividadPct(c, d); return v === null || v === undefined ? "" : `<b>${fmtPctRaw(v)}%</b>`; };
-  if (!clienteCumple(c, d.req, state.alicDesde)) return `${act()}<div class="hint-sm">la de la actividad (no cumple)</div>`;
+  if (!clienteCumple(c, d.req, state.alicDesde)) return `${act()}<div class="hint-sm">no cumple</div>`;
   const ing = ingresosJur(c, anio, d.jur);
   if (!ing) return `<span class="hint-sm">falta el ingreso</span>`;
   const r = alicDeTramos(d.tramos.map((t) => ({ hasta: String(t.hasta).trim() === "" ? null : num(t.hasta), alic: t.alic })), ing.monto);
-  return r === null ? `${act()}<div class="hint-sm">la de la actividad</div>` : `<b>${fmtPctRaw(r)}%</b>`;
+  return r === null ? act() : `<b>${fmtPctRaw(r)}%</b>`;
 }
 function alicEscPreviewActualizar() {
   const d = state.escDraft; if (!d) return;
@@ -7971,7 +7985,7 @@ function alicEscResaltar() {
     Array.from(tr.children).forEach((c, k) => { c.style.background = on ? "rgba(34,197,94,.20)" : ""; c.style.boxShadow = on && k === 0 ? "inset 4px 0 0 #22c55e" : ""; });
     const td = tr.querySelector(".tr-quien"); if (!td) return;
     const abierto = !!(td.querySelector("details") && td.querySelector("details").open);
-    const item = (x) => `<div style="margin-bottom:3px;">${escapeHtml(x.name)}${x.pct ? `<div><b>${x.pct}</b> <span style="font-weight:400;">(la de la actividad)</span></div>` : ""}</div>`;
+    const item = (x) => `<div style="margin-bottom:3px;">${escapeHtml(x.name)}${x.pct ? `<div><b>${x.pct}</b></div>` : ""}</div>`;
     td.innerHTML = !on ? "" : l.length === 1 ? item(l[0]) : `<details${abierto ? " open" : ""}><summary style="cursor:pointer;">${l.length} clientes</summary><div style="font-weight:500;margin-top:3px;line-height:1.4;">${l.map(item).join("")}</div></details>`;
   });
 }
@@ -8004,7 +8018,7 @@ function renderAlicEscModal(key, keepDraft) {
         <div>
           <h4 class="subhead" style="margin:0 0 6px;">Alícuota según ingresos del ejercicio ${anio}</h4>
           <table style="min-width:0;width:100%;table-layout:fixed;"><colgroup><col style="width:118px;"><col style="width:152px;"><col style="width:80px;"><col><col style="width:30px;"></colgroup><tr><th style="text-align:left;">Desde</th><th style="text-align:left;">Hasta</th><th>Alícuota</th><th style="text-align:left;">Le corresponde a</th><th></th></tr>${rows}</table>
-          <p class="hint-sm" style="margin:6px 0 0;">Si el último tramo queda sin alícuota, se aplica la de la actividad.</p>
+          <p class="hint-sm" style="margin:6px 0 0;">Si el último tramo queda sin alícuota, se aplica la alícuota general de la actividad (en Neuquén, la de la ley 2027).</p>
           <button class="btn btn-sm" style="margin-top:6px;" data-action="alic-tramo-agregar">+ Agregar tramo</button></div>
         <div class="subsection" style="margin:0;"><h4 class="subhead">Qué le corresponde a cada cliente${d.fromCode ? ` con la actividad ${escapeHtml(d.fromCode)}` : ""}</h4>
           <p class="hint-sm" style="margin:0 0 6px;">Si no hay datos de ${anio}, cargá el ingreso acá.</p>
