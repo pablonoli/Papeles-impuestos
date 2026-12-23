@@ -5441,7 +5441,11 @@ document.addEventListener("click", (e) => {
   else if (a === "mono-escala-abrir") renderMonoEscalaModal();
   else if (a === "mono-cred-abrir") renderMonoCredModal(btn.dataset.clientid);
   else if (a === "mono-recat-abrir") renderMonoRecatModal();
-  else if (a === "alic-aplicar") alicAplicar();
+  else if (a === "alic-aplicar") alicAplicarTodo();
+  else if (a === "alic-ap-cli") alicAplicarTodo();
+  else if (a === "alic-info") { state.alicInfo = state.alicInfo || {}; state.alicInfo[btn.dataset.key] = !state.alicInfo[btn.dataset.key]; render(); }
+  else if (a === "alic-vista-act") { state.alicVistaAct = true; render(); }
+  else if (a === "alic-vista-cli") { state.alicVistaAct = false; render(); }
   else if (a === "alic-excel") exportAlicExcel();
   else if (a === "alic-esc") renderAlicEscModal(btn.dataset.key, false);
   else if (a === "alic-esc-nqn") alicEscalaNqnCargar();
@@ -5531,6 +5535,17 @@ document.addEventListener("change", (e) => {
   else if (a === "alic-esc-req") { alicEscDraftLeer(); state.escDraft.req = t.value; renderAlicEscModal(null, true); }
   else if (a === "alic-esc-code") { alicEscDraftLeer(); const d = state.escDraft; d.codes = t.checked ? d.codes.concat(t.dataset.code) : d.codes.filter((x) => x !== t.dataset.code); renderAlicEscModal(null, true); }
   else if (a === "alic-cli-tamano") { mutateClient(t.dataset.clientid, (c) => { c.tamano = t.value; }); alicEscPreviewActualizar(); }
+  else if (a === "alic-dec") {
+    const p = t.dataset.key.split("|"), ex = getExtras(); ex.alicDecis = ex.alicDecis || {};
+    const kk = p[0] + "|" + p[1] + "|" + p[2];
+    if (t.value) ex.alicDecis[kk] = { k: t.value }; else delete ex.alicDecis[kk];
+    persistExtras(); render();
+  } else if (a === "alic-dec-libre") {
+    const p = t.dataset.key.split("|"), ex = getExtras(); ex.alicDecis = ex.alicDecis || {};
+    const kk = p[0] + "|" + p[1] + "|" + p[2];
+    if (String(t.value).trim() !== "") ex.alicDecis[kk] = { k: "libre", rate: num(t.value) }; else delete ex.alicDecis[kk];
+    persistExtras(); render();
+  } else if (a === "alic-solo") { state.alicSolo = !!t.checked; render(); }
   else if (a === "alic-desde") { if (/^\d{4}-\d{2}$/.test(t.value)) { state.alicDesde = t.value; state.alicMsg = ""; render(); } }
 });
 document.addEventListener("input", (e) => {
@@ -5543,17 +5558,20 @@ document.addEventListener("input", (e) => {
   } else if (a === "alic-ingr") {
     mutateClient(t.dataset.clientid, (c) => { c.ingrAnt = c.ingrAnt || {}; c.ingrAnt[t.dataset.anio + "|" + jurCanon(state.escDraft ? state.escDraft.jur : "")] = t.value; });
     alicEscPreviewActualizar();
+  } else if (a === "alic-q") {
+    state.alicQ = t.value; const q = normalizeSearch(t.value || "");
+    document.querySelectorAll("tbody[data-alic-cli]").forEach((tb) => { tb.style.display = !q || tb.dataset.alicCli.includes(q) ? "" : "none"; });
   } else if (a === "alic-nueva-cli") {
     state.alicCli = state.alicCli || {};
     state.alicCli[t.dataset.key] = t.value;
     const b = document.querySelector('[data-action="alic-aplicar"]');
-    if (b) { const n = alicFilas(state.alicDesde).filter(alicCambia).length; b.disabled = !n; b.textContent = "Aplicar" + (n ? ` (${n})` : ""); }
+    if (b) { const n = alicPendTotal(); b.disabled = !n; b.textContent = "Aplicar" + (n ? ` (${n})` : ""); }
   } else if (a === "cm05-coef-input") cm05CoefSuma();
   else if (a === "alic-nueva") {
     state.alicNuevas = state.alicNuevas || {};
     state.alicNuevas[t.dataset.key] = t.value;
     const b = document.querySelector('[data-action="alic-aplicar"]');
-    if (b) { const n = alicFilas(state.alicDesde).filter(alicCambia).length; b.disabled = !n; b.textContent = "Aplicar" + (n ? ` (${n})` : ""); }
+    if (b) { const n = alicPendTotal(); b.disabled = !n; b.textContent = "Aplicar" + (n ? ` (${n})` : ""); }
   } else if (a === "mono-fact") {
     touchDoc(t.dataset.clientid, t.dataset.period, (doc) => setDeep(doc, "mono.facturacion", t.value));
     const el = document.getElementById("mono-summary"), c = getClient(t.dataset.clientid);
@@ -7654,7 +7672,30 @@ function alicFilas(desde) {
   });
   return Array.from(map.values()).sort((a, b) => jurSortIndex(a.jur) - jurSortIndex(b.jur) || a.jur.localeCompare(b.jur, "es") || a.code.localeCompare(b.code));
 }
-function alicAplicar() {
+// Escribe en el cliente la alícuota vigente desde "desde" (CM: alicVig; local: alicHist de la actividad) y anota la fecha en que se aplicó.
+function alicVigEscribir(ci, code, val, forzar, desde) {
+  const fecha = new Date().toISOString().slice(0, 10);
+  mutateClient(ci.id, (c) => {
+    if (ci.tipo === "CM") {
+      c.iibbCM.alicVig = c.iibbCM.alicVig || [];
+      let v = c.iibbCM.alicVig.find((x) => x.desde === desde);
+      if (!v) { v = { desde, valores: {} }; c.iibbCM.alicVig.push(v); }
+      v.valores[ci.jurName] = v.valores[ci.jurName] || {};
+      v.valores[ci.jurName][code] = val;
+      v.forzar = v.forzar || {}; v.forzar[ci.jurName] = v.forzar[ci.jurName] || {};
+      if (forzar) v.forzar[ci.jurName][code] = true; else delete v.forzar[ci.jurName][code];
+      v.fechas = v.fechas || {}; v.fechas[ci.jurName] = v.fechas[ci.jurName] || {}; v.fechas[ci.jurName][code] = fecha;
+    } else {
+      const a = (c.iibbLocal.activities || []).find((x) => x.code === code);
+      if (a) {
+        a.alicHist = a.alicHist || [];
+        const h = a.alicHist.find((x) => x.desde === desde);
+        if (h) { h.valor = val; h.forzada = forzar; h.fecha = fecha; } else a.alicHist.push({ desde, valor: val, forzada: forzar, fecha });
+      }
+    }
+  });
+}
+function alicAplicar(extra) {
   const desde = state.alicDesde;
   const nuevas = state.alicNuevas || {};
   const cli = state.alicCli || {};
@@ -7667,29 +7708,15 @@ function alicAplicar() {
       const raw = !vacio(cli[clave(f, ci)]) ? cli[clave(f, ci)] : nuevas[f.k];
       if (vacio(raw)) return;
       const val = num(raw), forzar = !vacio(cli[clave(f, ci)]) && !!alicEscalaDe(f.jur, f.code);
-      mutateClient(ci.id, (c) => {
-        if (ci.tipo === "CM") {
-          c.iibbCM.alicVig = c.iibbCM.alicVig || [];
-          let v = c.iibbCM.alicVig.find((x) => x.desde === desde);
-          if (!v) { v = { desde, valores: {} }; c.iibbCM.alicVig.push(v); }
-          v.valores[ci.jurName] = v.valores[ci.jurName] || {};
-          v.valores[ci.jurName][f.code] = val;
-          v.forzar = v.forzar || {}; v.forzar[ci.jurName] = v.forzar[ci.jurName] || {};
-          if (forzar) v.forzar[ci.jurName][f.code] = true; else delete v.forzar[ci.jurName][f.code];
-        } else {
-          const a = (c.iibbLocal.activities || []).find((x) => x.code === f.code);
-          if (a) {
-            a.alicHist = a.alicHist || [];
-            const h = a.alicHist.find((x) => x.desde === desde);
-            if (h) { h.valor = val; h.forzada = forzar; } else a.alicHist.push({ desde, valor: val, forzada: forzar });
-          }
-        }
-      });
+      alicVigEscribir(ci, f.code, val, forzar, desde);
       clientes.add(ci.id);
     });
   });
   state.alicNuevas = {}; state.alicCli = {};
-  state.alicMsg = filas.length ? `Se cargó la vigencia desde ${periodLabel(desde)}: ${filas.length} alícuota${filas.length === 1 ? "" : "s"} en ${clientes.size} cliente${clientes.size === 1 ? "" : "s"}.` : "No había alícuotas nuevas para cargar.";
+  extra = extra || { n: 0, clientes: [] };
+  extra.clientes.forEach((id) => clientes.add(id));
+  const total = filas.length + extra.n;
+  state.alicMsg = total ? `Se cargó la vigencia desde ${periodLabel(desde)}: ${total} alícuota${total === 1 ? "" : "s"} en ${clientes.size} cliente${clientes.size === 1 ? "" : "s"}.` : "No había alícuotas nuevas para cargar.";
   render();
 }
 // ---- Exportar a Excel el registro de alícuotas (vigentes a la fecha elegida) ----
@@ -7771,6 +7798,181 @@ function exportAlicExcel() {
   if (state.downloads) state.downloads.save({ filename, data: blob }).then(() => showToast("Excel descargado")).catch((err) => { if (!(err && err.code === "declined")) showToast("No se pudo descargar el Excel"); });
   else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); }
 }
+// =====================================================================
+// Actualizar alícuotas · vista por cliente (CABA, Río Negro y Neuquén: jurisdicciones con la ley 2027 cargada en la app)
+// Cada fila es un cliente + actividad: muestra la alícuota 2026, la que le toca en 2027 (calculada con la ley y sus ingresos)
+// y el estado. Lo aplicado y lo que se eligió queda guardado en los datos del cliente / extras, así que no hay que recargar nada.
+// =====================================================================
+const ALIC_OPC_CABA = {
+  "681098": [{ k: "alq", t: "Alquiler de inmuebles 1,5 %", rate: 1.5 }, { k: "tur", t: "Alquiler turístico 6 %", rate: 6 }, { k: "otro", t: "Otros servicios inmobiliarios 3 % / 5 %", tier: "caba27_serv" }],
+  "960910": [{ k: "mas", t: "Masajes y baños 6 %", rate: 6 }, { k: "spa", t: "Estética y spa 3 % / 5 %", tier: "caba27_serv" }],
+};
+function alicVistaCliente(jur) { return !state.alicVistaAct && state.alicDesde === "2027-01" && (jur === "CABA" || jur === "Rio Negro" || jur === "Neuquén"); }
+let _alicTabla27 = {};
+function alicLeyTabla2027(jur) {
+  if (_alicTabla27[jur]) return _alicTabla27[jur];
+  const T = { ley: "", rate: {}, origen: {}, tier: {}, revisar: {}, base: (c) => String(c).split("/")[0] };
+  if (jur === "Rio Negro") {
+    T.ley = LEY2027_RN.ley;
+    LEY2027_RN.rates.split(" ").forEach((x) => { const [c, r] = x.split(":"); T.rate[c] = Number(r); T.origen[c] = "rn"; });
+    Object.keys(LEY2027_RN.revisar).forEach((c) => { T.revisar[c] = LEY2027_RN.revisar[c]; });
+  } else if (jur === "CABA") {
+    T.ley = LEY2027_CABA.ley;
+    LEY2027_CABA.flat.split(" ").forEach((x) => { const [c, r] = x.split(":"); T.rate[c] = Number(r); T.origen[c] = "fija"; });
+    LEY2027_CABA.art19.split(" ").forEach((x) => { const [c, r] = x.split(":"); T.rate[c] = Number(r); T.origen[c] = "art19"; });
+    LEY2027_CABA.tiers.forEach((g) => g.codes.split(" ").forEach((c) => { T.tier[c] = g; }));
+    LEY2027_CABA.revisar.forEach((c) => { T.revisar[c] = ALIC_OPC_CABA[c] ? "opc" : "var"; });
+  } else return null;
+  T.buscar = (c) => (c in T.rate ? c : (c + "/0") in T.rate ? c + "/0" : T.base(c) + "/0" in T.rate ? T.base(c) + "/0" : T.base(c) in T.rate ? T.base(c) : undefined);
+  _alicTabla27[jur] = T; return T;
+}
+function alicEnPeriodo(c, ci, code, p) {
+  return ci.tipo === "CM" ? alicCM(c, ci.jurName, code, p) : alicLocal((c.iibbLocal.activities || []).find((x) => x.code === code) || {}, p, c);
+}
+// ¿Ya está aplicada la alícuota "desde" para este cliente y actividad? (vigencia propia o escala por ingresos con esa vigencia)
+function alicAplicadaInfo(c, ci, f, desde) {
+  if (ci.tipo === "CM") {
+    const v = (c.iibbCM.alicVig || []).find((x) => x.desde === desde && x.valores && x.valores[ci.jurName] && x.valores[ci.jurName][f.code] !== undefined && x.valores[ci.jurName][f.code] !== null && x.valores[ci.jurName][f.code] !== "");
+    if (v) return { fecha: (v.fechas && v.fechas[ci.jurName] && v.fechas[ci.jurName][f.code]) || "" };
+  } else {
+    const a = (c.iibbLocal.activities || []).find((x) => x.code === f.code), h = a && (a.alicHist || []).find((x) => x.desde === desde);
+    if (h) return { fecha: h.fecha || "" };
+  }
+  const es = alicEscalaDe(f.jur, f.code), v = es && (es.vig || []).find((x) => x.desde === desde);
+  return v ? { fecha: v.fecha || "", escala: true } : null;
+}
+function alicPropuesta(T, c, f, ci, anio) {
+  const jur = f.jur, code = f.code, b = T ? T.base(code) : code, decis = getExtras().alicDecis || {};
+  const ing = ingresosJur(c, anio, jur);
+  const porTramo = (g) => { if (!ing) return null; return ing.monto <= g.hasta ? g.bajo : g.alto; };
+  const txtTier = (g) => `${g.nombre}: ${fmtPctRaw(g.bajo)} % hasta $ ${fmtMoneyRaw(g.hasta).replace(/,00$/, "")} de ingresos del año anterior, ${fmtPctRaw(g.alto)} % arriba.` + (ing ? ` Ingresos ${jur} ${anio} de este cliente: $ ${fmtMoneyRaw(ing.monto).replace(/,00$/, "")}.` : ` Falta cargar los ingresos ${jur} ${anio}.`);
+  if (!T) {
+    const es = alicEscalaDe(jur, code);
+    if (es) return { tipo: "escala", motivo: `Escala por ingresos "${es.nombre}" (Ley 3589). Abrila desde "Escala" en la vista por actividad.`, ing };
+    return { tipo: "sinley", motivo: "Esta actividad no tiene la ley 2027 cargada en la app: escribí la alícuota a mano si cambia.", ing };
+  }
+  if (T.revisar[b] !== undefined) {
+    const dec = decis[c.id + "|" + jur + "|" + code], opc = jur === "CABA" ? ALIC_OPC_CABA[b] : null;
+    const texto = typeof T.revisar[b] === "string" && T.revisar[b] !== "opc" && T.revisar[b] !== "var" ? T.revisar[b] : "La ley la trata distinto según el caso (varios artículos o incisos).";
+    if (dec) {
+      const o = opc && opc.find((x) => x.k === dec.k);
+      if (o) return { tipo: "decidida", rate: o.tier ? porTramo(LEY2027_CABA.tiers.find((g) => g.id === o.tier)) : o.rate, motivo: `Elegiste: ${o.t}.` + (o.tier ? " " + txtTier(LEY2027_CABA.tiers.find((g) => g.id === o.tier)) : ""), ing, opc, dec };
+      if (dec.k === "libre" && dec.rate !== null && dec.rate !== undefined) return { tipo: "decidida", rate: dec.rate, motivo: "Alícuota que cargaste vos para esta actividad.", ing, opc, dec };
+    }
+    return { tipo: "decidir", motivo: opc ? "Depende de lo que haga el cliente: " + opc.map((o) => o.t).join(" · ") + "." : texto, opc, ing };
+  }
+  const g = T.tier[code];
+  if (g) return { tipo: "tier", rate: porTramo(g), motivo: txtTier(g), ing };
+  const key = T.buscar(code);
+  if (key !== undefined) {
+    const o = T.origen[key];
+    return { tipo: "fija", rate: T.rate[key], motivo: o === "art19" ? "Régimen especial de la ley (art. 19)." : `${T.ley.split(" (")[0]}: alícuota fija.`, ing };
+  }
+  return { tipo: "sinley", motivo: "No figura en la ley cargada: escribí la alícuota a mano si cambia.", ing };
+}
+function alicClienteRows(jur, desde) {
+  const T = alicLeyTabla2027(jur), anio = periodYear(desde) - 1, out = [];
+  alicFilas(desde).filter((f) => f.jur === jur).forEach((f) => f.clientes.forEach((ci) => {
+    const c = getClient(ci.id); if (!c) return;
+    const prop = alicPropuesta(T, c, f, ci, anio), ap = alicAplicadaInfo(c, ci, f, desde);
+    const manual = (state.alicCli || {})[f.k + "|" + ci.id + "|" + ci.tipo];
+    const r = { c, ci, f, prop, actual: ci.actual, key: c.id + "|" + f.k + "|" + ci.tipo, cliKey: f.k + "|" + ci.id + "|" + ci.tipo, manual };
+    if (ap) { r.estado = "aplicada"; r.fecha = ap.fecha; r.rate = alicEnPeriodo(c, ci, f.code, desde); }
+    else if (prop.tipo === "decidir") r.estado = "decidir";
+    else if (prop.tipo === "sinley" || prop.tipo === "escala") { r.estado = String(manual || "").trim() !== "" ? "lista" : "manual"; r.rate = String(manual || "").trim() !== "" ? num(manual) : null; }
+    else if (prop.tipo === "tier") { r.estado = "lista"; r.rate = prop.rate; }
+    else { r.rate = prop.rate; r.estado = prop.rate !== null && prop.rate !== undefined && Math.abs(prop.rate - ci.actual) < 1e-9 ? "igual" : "lista"; }
+    out.push(r);
+  }));
+  return out.sort((a, b) => a.c.name.localeCompare(b.c.name, "es") || a.f.code.localeCompare(b.f.code));
+}
+function alicClientePend(jur) {
+  if (!alicVistaCliente(jur)) return 0;
+  return alicClienteRows(jur, state.alicDesde).filter((r) => r.estado === "lista" && !(r.manual !== undefined && String(r.manual).trim() !== "")).length;
+}
+// Aplica las filas "listas" de la jurisdicción (las manuales las toma alicAplicar). Devuelve { n, clientes }.
+function alicClienteAplicar(jur) {
+  const desde = state.alicDesde, rows = alicClienteRows(jur, desde).filter((r) => r.estado === "lista" && !(r.manual !== undefined && String(r.manual).trim() !== ""));
+  const ids = new Set(), tierCodes = new Set(); let n = 0;
+  rows.forEach((r) => {
+    if (r.prop.tipo === "tier") { tierCodes.add(r.f.code); ids.add(r.c.id); n++; return; }
+    if (r.rate === null || r.rate === undefined) return;
+    alicVigEscribir(r.ci, r.f.code, r.rate, !!alicEscalaDe(jur, r.f.code), desde); ids.add(r.c.id); n++;
+  });
+  if (tierCodes.size && jur === "CABA") alicCabaEscalas2027(tierCodes);
+  return { n, clientes: Array.from(ids) };
+}
+function alicCabaEscalas2027(codigos) {
+  const e = getExtras(), jur = "CABA", fecha = new Date().toISOString().slice(0, 10);
+  LEY2027_CABA.tiers.forEach((g) => {
+    const mios = g.codes.split(" ").filter((c) => codigos.has(c) && !(alicEscalaDe(jur, c) && alicEscalaDe(jur, c).id !== g.id));
+    if (!mios.length) return;
+    const esc = e.alicEscalas[g.id] || (e.alicEscalas[g.id] = { id: g.id, jur, nombre: g.nombre, req: "", codes: [], vig: [] });
+    mios.forEach((c) => { if (!esc.codes.includes(c)) esc.codes.push(c); });
+    esc.vig = (esc.vig || []).filter((v) => v.desde !== "2027-01").concat([{ desde: "2027-01", fecha, tramos: [{ hasta: g.hasta, alic: g.bajo }, { hasta: null, alic: g.alto }] }]);
+  });
+  persistExtras();
+}
+function alicAplicarTodo() {
+  const jur = state.alicJur, extra = alicVistaCliente(jur) ? alicClienteAplicar(jur) : { n: 0, clientes: [] };
+  alicAplicar(extra);
+}
+function alicPendTotal() { return alicFilasPend() + alicClientePend(state.alicJur); }
+function alicFilasPend() { return alicFilas(state.alicDesde).filter(alicCambia).length; }
+function alicClienteHtml(g, desde) {
+  const jur = g.jur, anio = periodYear(desde) - 1, rows = alicClienteRows(jur, desde);
+  const fechaTxt = (iso) => { const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(iso || ""); return m ? ` ${m[2]}/${m[1]}` : ""; };
+  const chip = (t, col, bg) => `<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;color:${col};background:${bg};white-space:nowrap;">${t}</span>`;
+  const CH = {
+    lista: chip("✓ lista", "#4ade80", "rgba(34,197,94,.16)"), igual: chip("sin cambio", "var(--muted)", "var(--surface-2)"),
+    decidir: chip("✋ decidir", "#f59e0b", "rgba(245,158,11,.16)"), manual: chip("a mano", "#f59e0b", "rgba(245,158,11,.16)"),
+  };
+  const chA = (r) => chip("✓ aplicada" + fechaTxt(r.fecha), "#4ade80", "rgba(34,197,94,.16)");
+  const chipDe = (r) => r.estado === "aplicada" ? chA(r) : CH[r.estado];
+  const nLista = rows.filter((r) => r.estado === "lista").length, nDec = rows.filter((r) => r.estado === "decidir").length, nMan = rows.filter((r) => r.estado === "manual").length, nAp = rows.filter((r) => r.estado === "aplicada").length;
+  const q = normalizeSearch(state.alicQ || ""), solo = !!state.alicSolo;
+  const porCli = [];
+  rows.forEach((r) => { let x = porCli.find((y) => y.c.id === r.c.id); if (!x) { x = { c: r.c, rows: [] }; porCli.push(x); } x.rows.push(r); });
+  const pct = (v) => (v === null || v === undefined ? "—" : fmtPctRaw(v) + "%");
+  const td = "text-align:left;white-space:normal;padding:7px 6px 7px 22px;vertical-align:top;";
+  const ctr = "text-align:center;vertical-align:top;padding-top:8px;";
+  const dosReg = (r) => rows.some((o) => o.c.id === r.c.id && o.f.code === r.f.code && o.ci.tipo !== r.ci.tipo);
+  let cuerpo = "";
+  porCli.forEach((x) => {
+    const est = x.rows.some((r) => r.estado === "decidir") ? "decidir" : x.rows.some((r) => r.estado === "manual") ? "manual" : x.rows.some((r) => r.estado === "lista") ? "lista" : x.rows.every((r) => r.estado === "aplicada") ? "aplicada" : x.rows.some((r) => r.estado === "aplicada") ? "aplicada" : "igual";
+    if (solo && !x.rows.some((r) => r.estado === "decidir" || r.estado === "manual")) return;
+    const ing = ingresosJur(x.c, anio, jur);
+    const ingTxt = jur === "Rio Negro" ? "" : ` · ingresos ${jur} ${anio}: ${ing ? "$ " + fmtMoneyRaw(ing.monto).replace(/,00$/, "") : "sin datos"}`;
+    const txtFiltro = normalizeSearch(x.c.name + " " + x.rows.map((r) => r.f.code + " " + (r.f.desc || "")).join(" "));
+    cuerpo += `<tbody data-alic-cli="${escapeHtml(txtFiltro)}"${q && !txtFiltro.includes(q) ? ' style="display:none;"' : ""}><tr style="background:var(--surface-2);"><td colspan="3" style="text-align:left;padding:8px 8px;"><b style="font-size:14px;">${escapeHtml(x.c.name)}</b> <span class="hint-sm">${x.rows.length} actividad${x.rows.length === 1 ? "" : "es"}${escapeHtml(ingTxt)}</span></td><td style="text-align:center;">${est === "aplicada" ? chA(x.rows.find((r) => r.estado === "aplicada")) : CH[est]}</td></tr>`;
+    x.rows.forEach((r) => {
+      if (solo && r.estado !== "decidir" && r.estado !== "manual") return;
+      const open = !!(state.alicInfo || {})[r.key], rate = r.rate;
+      const etq = dosReg(r) ? (r.ci.tipo === "CM" ? " (CM)" : " (local)") : "";
+      let celda;
+      if (r.estado === "decidir") {
+        const opc = r.prop.opc, dec = (getExtras().alicDecis || {})[r.c.id + "|" + jur + "|" + r.f.code];
+        celda = opc ? `<select data-action="alic-dec" data-key="${escapeHtml(r.key)}" style="max-width:100%;border:1px solid #f59e0b;"><option value="">Elegí…</option>${opc.map((o) => `<option value="${o.k}"${dec && dec.k === o.k ? " selected" : ""}>${escapeHtml(o.t)}</option>`).join("")}</select>`
+          : `<span class="pct-field"><input type="text" inputmode="decimal" data-kind="percent" data-action="alic-dec-libre" data-key="${escapeHtml(r.key)}" placeholder="—" style="width:80px;border:1px solid #f59e0b;"><span class="pct-suffix">%</span></span>`;
+      } else if (r.estado === "manual" || (r.manual !== undefined && String(r.manual).trim() !== "")) {
+        celda = `<span class="pct-field"><input type="text" inputmode="decimal" data-kind="percent" value="${escapeHtml(r.manual || "")}" placeholder="igual" data-action="alic-nueva-cli" data-key="${escapeHtml(r.cliKey)}" style="width:80px;"><span class="pct-suffix">%</span></span>`;
+      } else {
+        const t = r.estado === "lista" && r.prop.tipo === "tier" && rate === null ? (() => { const gg = T_TIER(r.f.code); return gg ? fmtPctRaw(gg.bajo) + " % / " + fmtPctRaw(gg.alto) + " %" : "—"; })() : `<b>${pct(rate)}</b>`;
+        celda = `${t} <button type="button" class="linklike" data-action="alic-info" data-key="${escapeHtml(r.key)}" title="Por qué" style="display:inline-block;width:16px;height:16px;line-height:14px;text-align:center;border:1px solid var(--muted);border-radius:50%;font-size:10px;color:var(--muted);padding:0;margin-left:4px;">i</button>`;
+      }
+      cuerpo += `<tr><td style="${td}" title="${escapeHtml(r.f.code + " — " + (r.f.desc || ""))}"><b>${escapeHtml(r.f.code)}</b>${escapeHtml(etq)} <span class="hint-sm">${escapeHtml((r.f.desc || "").slice(0, 60))}</span></td><td style="${ctr}">${pct(r.actual)}</td><td style="${ctr}">${celda}</td><td style="${ctr}">${chipDe(r)}</td></tr>`;
+      if (open) cuerpo += `<tr><td colspan="4" style="padding:0 6px 6px;"><div style="margin:2px 0 2px 22px;padding:8px 12px;background:var(--surface-2);border-radius:10px;font-size:12.5px;line-height:1.45;border-left:3px solid var(--accent, #a78bfa);text-align:left;white-space:normal;">${escapeHtml(r.prop.motivo)}</div></td></tr>`;
+      if (r.estado === "decidir") cuerpo += `<tr><td colspan="4" style="padding:0 6px 6px;"><div class="hint-sm" style="margin-left:22px;text-align:left;white-space:normal;">${escapeHtml(r.prop.motivo)}</div></td></tr>`;
+    });
+    cuerpo += `</tbody>`;
+  });
+  const resumen = `<span style="font-size:13.5px;"><b>${escapeHtml(T_LEY(jur))}</b>: ${nLista ? `<b>${nLista}</b> lista${nLista === 1 ? "" : "s"} para aplicar` : "nada para aplicar"}${nDec ? ` · <b style="color:#f59e0b;">${nDec} para que decidas</b>` : ""}${nMan ? ` · <b style="color:#f59e0b;">${nMan} a mano</b>` : ""}${nAp ? ` · ${nAp} ya aplicada${nAp === 1 ? "" : "s"}` : ""}</span>`;
+  return `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--surface-2);border-radius:10px;padding:10px 14px;margin-bottom:12px;">${resumen}${nLista ? `<button type="button" class="btn btn-accent btn-sm" data-action="alic-ap-cli">Aplicar las ${nLista}</button>` : ""}</div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><input type="text" data-action="alic-q" value="${escapeHtml(state.alicQ || "")}" placeholder="🔍 Buscar cliente o actividad" style="width:260px;"><label class="hint-sm" style="display:flex;gap:6px;align-items:center;"><input type="checkbox" data-action="alic-solo"${solo ? " checked" : ""}> mostrar sólo lo que falta decidir</label><span style="flex:1;"></span><button type="button" class="btn btn-sm" data-action="alic-vista-act" title="La vista anterior, una fila por actividad">Ver por actividad</button></div>
+    <div class="table-scroll"><table style="width:100%;table-layout:fixed;"><colgroup><col style="width:44%"><col style="width:12%"><col style="width:26%"><col style="width:18%"></colgroup><thead><tr><th style="text-align:left;">Actividad</th><th style="text-align:center;">2026</th><th style="text-align:center;">2027</th><th style="text-align:center;">Estado</th></tr></thead>${cuerpo || `<tbody><tr><td colspan="4" class="hint-sm" style="text-align:center;padding:16px;">${solo ? "No queda nada por decidir." : "No hay clientes con alícuotas en esta jurisdicción."}</td></tr></tbody>`}</table></div>`;
+}
+function T_LEY(jur) { const T = alicLeyTabla2027(jur); return T ? T.ley.split(" (")[0] + " " + (jur === "CABA" ? "(CABA 2027)" : "(Río Negro 2027)") : "Neuquén 2027"; }
+function T_TIER(code) { return LEY2027_CABA.tiers.find((g) => g.codes.split(" ").includes(code)); }
 function alicCambia(f) {
   const n = state.alicNuevas || {}, c = state.alicCli || {};
   return String(n[f.k] || "").trim() !== "" || f.clientes.some((ci) => String(c[f.k + "|" + ci.id + "|" + ci.tipo] || "").trim() !== "");
@@ -8121,8 +8323,8 @@ function renderAlicView() {
   const filas = alicFilas(desde);
   const grupos = [];
   filas.forEach((f) => { const k = f.jur; let g = grupos.find((x) => x.k === k); if (!g) { g = { k, jur: f.jur, filas: [] }; grupos.push(g); } g.filas.push(f); });
-  const pend = (g) => g.filas.filter(alicCambia).length;
-  const nCambios = filas.filter(alicCambia).length;
+  const pend = (g) => g.filas.filter(alicCambia).length + alicClientePend(g.jur);
+  const nCambios = filas.filter(alicCambia).length + alicClientePend(state.alicJur);
   if (!state.alicJur || !grupos.some((g) => g.k === state.alicJur)) state.alicJur = grupos.length ? grupos[0].k : "";
   const nombre = (g) => g.jur;
   let cuerpo = "";
@@ -8134,10 +8336,10 @@ function renderAlicView() {
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">${grupos.map(chip).join("")}</div>
       ${g.jur === "Neuquén" && !Object.values(getExtras().alicEscalas).some((x) => x.jur === "Neuquén") ? `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--surface-2);border-radius:10px;padding:8px 12px;margin-bottom:10px;"><span class="hint-sm">Neuquén tiene alícuotas reducidas por escala de ingresos (Ley 3541/2026, art. 7).</span><button type="button" class="btn btn-sm btn-accent" data-action="alic-esc-nqn">Cargar escalas A y B</button></div>` : ""}
       ${g.jur === "Neuquén" && Object.values(getExtras().alicEscalas).some((x) => x.jur === "Neuquén") && !nqnTieneEscalas2027() ? `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--surface-2);border-radius:10px;padding:8px 12px;margin-bottom:10px;"><span class="hint-sm">Ley 3589 (rige desde enero 2027): nuevas escalas reducidas para comercio minorista, hotelería/salud/educación/profesionales y reparaciones/otros servicios.</span><button type="button" class="btn btn-sm btn-accent" data-action="alic-esc-nqn27">Cargar escalas 2027</button></div>` : ""}
-      ${g.jur === "CABA" || g.jur === "Rio Negro" ? `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--surface-2);border-radius:10px;padding:8px 12px;margin-bottom:10px;"><span class="hint-sm">${g.jur === "CABA" ? "Ley 7020 (Impositiva 2027, rige desde enero 2027)" : "Ley 5934 (Impositiva 2027, BO 10/12/2026)"}: completa la columna "Nueva" con las alícuotas de la ley para las actividades de tus clientes. No aplica nada hasta que apretes "Aplicar".</span><button type="button" class="btn btn-sm btn-accent" data-action="alic-ley27" data-jur="${g.jur}">Cargar alícuotas 2027</button></div>` : ""}
-      ${alicLeyInfoHtml(g.jur)}
-      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;"><h3 style="margin:0;font-size:15px;">${escapeHtml(nombre(g))}</h3><span class="hint-sm">${g.filas.length} actividad${g.filas.length === 1 ? "" : "es"}</span></div>
-      <div class="table-scroll">${alicTablaHtml(g.filas, desde)}</div></div></div>`;
+      ${alicVistaCliente(g.jur) ? "" : g.jur === "CABA" || g.jur === "Rio Negro" ? `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--surface-2);border-radius:10px;padding:8px 12px;margin-bottom:10px;"><span class="hint-sm">${g.jur === "CABA" ? "Ley 7020 (Impositiva 2027, rige desde enero 2027)" : "Ley 5934 (Impositiva 2027, BO 10/12/2026)"}: completa la columna "Nueva" con las alícuotas de la ley para las actividades de tus clientes. No aplica nada hasta que apretes "Aplicar".</span><button type="button" class="btn btn-sm btn-accent" data-action="alic-ley27" data-jur="${g.jur}">Cargar alícuotas 2027</button></div>` : ""}
+      ${alicVistaCliente(g.jur) ? alicClienteHtml(g, desde) : `${alicLeyInfoHtml(g.jur)}
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;"><h3 style="margin:0;font-size:15px;">${escapeHtml(nombre(g))}</h3><span class="hint-sm">${g.filas.length} actividad${g.filas.length === 1 ? "" : "es"}${["CABA", "Rio Negro", "Neuquén"].includes(g.jur) && state.alicDesde === "2027-01" ? ` · <button type="button" class="linklike" data-action="alic-vista-cli">volver a la vista por cliente</button>` : ""}</span></div>
+      <div class="table-scroll">${alicTablaHtml(g.filas, desde)}</div>`}</div></div>`;
   }
   return `
     <div class="topbar"><div class="client-title"><h1>Actualización de alícuotas IIBB</h1><div class="meta"><span>Elegí la jurisdicción y completá sólo las alícuotas que cambian</span></div></div>
