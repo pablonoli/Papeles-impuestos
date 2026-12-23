@@ -1757,6 +1757,35 @@ function ingresosJur(client, year, jur) {
   }
   return hay ? { monto: round2(tot), manual: false } : null;
 }
+// Explica de dónde sale (o por qué es 0 / falta) el ingreso atribuido a una jurisdicción: sirve para mostrarlo debajo del monto en la escala.
+function ingresosJurFuente(client, year, jur) {
+  const jc = jurCanon(jur), ing = ingresosJur(client, year, jur);
+  if (ing && ing.manual) return { tipo: "manual", txt: "cargado a mano (vaciá el campo para usar las DDJJ)" };
+  const partes = [];
+  if (client.iibbCM) {
+    const j = (client.iibbCM.jurisdictions || []).find((y) => jurCanon(y.name) === jc), acts = client.iibbCM.activities || [];
+    const ps = listPeriodsWithTax(client.id, "iibbCM").filter((p) => periodYear(p) === Number(year));
+    if (ps.length) {
+      if (!j) partes.push(`${jur} no figura entre las jurisdicciones del Convenio Multilateral de este cliente`);
+      else {
+        let conVentas = 0, conCoef = 0;
+        ps.forEach((p) => {
+          const d = getDoc(client.id, p), cd = (d && d.iibbCM) || {};
+          if (acts.some((a) => num(cd.actividades && cd.actividades[a.code]) !== 0)) conVentas++;
+          if (getCoef(client, j.name, p) > 0 || acts.some((a) => a.regimen === "especial" || a.regimen === "art14")) conCoef++;
+        });
+        if (ing && ing.monto === 0) partes.push(!conVentas ? `las ${ps.length} DDJJ de CM de ${year} no tienen ventas cargadas` : !conCoef ? `el coeficiente de ${jur} es 0 en esos períodos` : `las ventas de CM no se atribuyen a ${jur}`);
+        else partes.push(`${ps.length} DDJJ de Convenio Multilateral ${year}`);
+      }
+    }
+  }
+  if (client.iibbLocal && jurCanon(client.iibbLocal.jurisdiccion) === jc) {
+    const ps = listPeriodsWithTax(client.id, "iibbLocal").filter((p) => periodYear(p) === Number(year));
+    if (ps.length) partes.push(ing && ing.monto === 0 ? `las ${ps.length} DDJJ locales de ${year} no tienen ventas cargadas` : `${ps.length} DDJJ locales ${year}`);
+  }
+  if (!ing) return { tipo: "falta", txt: `no hay DDJJ de IIBB ${year} cargadas para ${jur}; cargá el monto` };
+  return { tipo: ing.monto === 0 ? "cero" : "ok", txt: (ing.monto === 0 ? "$ 0: " : "ventas netas atribuidas según ") + partes.join(" + ") };
+}
 function alicDeTramos(tramos, ingresos) {
   const vacio = (x) => x === null || x === undefined || String(x).trim() === "";
   const t = (tramos || []).slice().sort((a, b) => (vacio(a.hasta) ? Infinity : num(a.hasta)) - (vacio(b.hasta) ? Infinity : num(b.hasta)));
@@ -7877,7 +7906,7 @@ function alicEscDraftDe(esc, jur, fromCode) {
   const tramos = v ? v.tramos.map((t) => ({ hasta: t.hasta == null ? "" : t.hasta, alic: t.alic == null ? "" : t.alic })) : [{ hasta: "", alic: "" }, { hasta: "", alic: "" }];
   const codes = esc ? (esc.codes || []).slice() : [];
   if (fromCode && !codes.includes(fromCode)) codes.push(fromCode);
-  return { id: esc ? esc.id : null, jur, nombre: esc ? esc.nombre : "", req: esc ? (esc.req || "") : "micropeq", codes, tramos };
+  return { id: esc ? esc.id : null, jur, nombre: esc ? esc.nombre : "", req: esc ? (esc.req || "") : (jurCanon(jur) === "CABA" ? "" : "micropeq"), codes, tramos };
 }
 // Alícuota "de la actividad" de un cliente (la que rige si no le toca ningún tramo): la que está por cargarse en "Nueva" o, si no, la vigente
 function alicActividadPct(c, d, filas) {
@@ -7974,7 +8003,7 @@ function alicEscPreviewHtml() {
   return `<colgroup>${cond ? col(30) + col(26) + col(25) + col(19) : col(40) + col(32) + col(28)}</colgroup><tr><th style="text-align:left;">Cliente</th><th>Ingresos ${escapeHtml(d.jur)} ${anio}</th>${cond ? "<th>Tamaño</th>" : ""}<th>Alícuota</th></tr>` + cl.map((c) => {
     const ing = ingresosJur(c, anio, d.jur);
     return `<tr data-cid="${c.id}"><td style="text-align:left;">${escapeHtml(c.name)}${c.tamanoInfo ? `<div class="hint-sm">${MIPYME_SECTOR_NOMBRE[c.tamanoInfo.sector]} · ventas prom. anuales $${fmtMoneyRaw(c.tamanoInfo.ventas)}${c.tamanoInfo.tam === "mediana" ? " · supera pequeña" : ""}</div>` : ""}</td>
-      <td style="text-align:right;"><input type="text" inputmode="decimal" data-kind="money" data-action="alic-ingr" data-clientid="${c.id}" data-anio="${anio}" value="${ing && ing.manual ? escapeHtml(rawOrBlank(ing.monto, "money")) : ""}" placeholder="${ing ? escapeHtml(fmtMoneyRaw(ing.monto)) : "cargá el monto"}" style="width:100%;min-width:0;text-align:right;"></td>
+      <td style="text-align:right;"><input type="text" inputmode="decimal" data-kind="money" data-action="alic-ingr" data-clientid="${c.id}" data-anio="${anio}" value="${ing && ing.manual ? escapeHtml(rawOrBlank(ing.monto, "money")) : ""}" placeholder="${ing ? escapeHtml(fmtMoneyRaw(ing.monto)) : "cargá el monto"}" style="width:100%;min-width:0;text-align:right;">${(() => { const f = ingresosJurFuente(c, anio, d.jur); return `<div class="hint-sm" style="white-space:normal;text-align:right;margin-top:3px;${f.tipo === "cero" || f.tipo === "falta" ? "color:#f59e0b;" : ""}">${escapeHtml(f.txt)}</div>`; })()}</td>
       ${cond ? (mipymeCerts(c).length ? `<td style="text-align:center;">${mipymeTamanoCeldaHtml(c)}</td>` : `<td style="text-align:center;"><select data-action="alic-cli-tamano" data-clientid="${c.id}" style="width:96px;"><option value=""${!c.tamano ? " selected" : ""}>No PyME</option><option value="micro"${c.tamano === "micro" ? " selected" : ""}>Micro</option><option value="peq"${c.tamano === "peq" ? " selected" : ""}>Pequeña</option></select></td>`) : ""}
       <td style="text-align:center;" class="esc-alic">${alicEscAlicTxt(c, d)}</td></tr>`;
   }).join("") + (aviso ? `<tr><td colspan="${cond ? 4 : 3}" style="text-align:left;white-space:normal;">${aviso}</td></tr>` : "");
