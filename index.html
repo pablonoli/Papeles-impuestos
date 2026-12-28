@@ -5444,6 +5444,8 @@ document.addEventListener("click", (e) => {
   else if (a === "alic-aplicar") alicAplicarTodo();
   else if (a === "alic-ap-cli") alicAplicarTodo();
   else if (a === "alic-info") { state.alicInfo = state.alicInfo || {}; state.alicInfo[btn.dataset.key] = !state.alicInfo[btn.dataset.key]; render(); }
+  else if (a === "alic-cli-tog") { state.alicAbierto = state.alicAbierto || {}; state.alicAbierto[btn.dataset.key] = !state.alicAbierto[btn.dataset.key]; render(); }
+  else if (a === "alic-cli-todos") { const ab = state.alicAbierto || {}, abrir = !Object.values(ab).some(Boolean); state.alicAbierto = {}; if (abrir) alicClienteRows(state.alicJur, state.alicDesde).forEach((r) => { state.alicAbierto[r.c.id] = true; }); render(); }
   else if (a === "alic-vista-act") { state.alicVistaAct = true; render(); }
   else if (a === "alic-vista-cli") { state.alicVistaAct = false; render(); }
   else if (a === "alic-excel") exportAlicExcel();
@@ -5560,7 +5562,12 @@ document.addEventListener("input", (e) => {
     alicEscPreviewActualizar();
   } else if (a === "alic-q") {
     state.alicQ = t.value; const q = normalizeSearch(t.value || "");
-    document.querySelectorAll("tbody[data-alic-cli]").forEach((tb) => { tb.style.display = !q || tb.dataset.alicCli.includes(q) ? "" : "none"; });
+    document.querySelectorAll("tbody[data-alic-cli]").forEach((tb) => {
+      tb.style.display = !q || tb.dataset.alicCli.includes(q) ? "" : "none";
+      const ab = q || state.alicSolo || (state.alicAbierto || {})[tb.dataset.cid];
+      tb.querySelectorAll("tr.alic-act").forEach((tr) => { tr.style.display = ab ? "" : "none"; });
+      const tri = tb.querySelector(".alic-tri"); if (tri) tri.textContent = ab ? "▾" : "▸";
+    });
   } else if (a === "alic-nueva-cli") {
     state.alicCli = state.alicCli || {};
     state.alicCli[t.dataset.key] = t.value;
@@ -7948,10 +7955,11 @@ function alicClienteHtml(g, desde) {
   porCli.forEach((x) => {
     const est = x.rows.some((r) => r.estado === "decidir") ? "decidir" : x.rows.some((r) => r.estado === "manual") ? "manual" : x.rows.some((r) => r.estado === "lista") ? "lista" : x.rows.every((r) => r.estado === "aplicada") ? "aplicada" : x.rows.some((r) => r.estado === "aplicada") ? "aplicada" : "igual";
     if (solo && !x.rows.some((r) => r.estado === "decidir" || r.estado === "manual")) return;
+    const abierto = !!(state.alicAbierto || {})[x.c.id] || solo || !!q;
     const ing = ingresosJur(x.c, anio, jur);
     const ingTxt = jur === "Rio Negro" ? "" : ` · ingresos ${jur} ${anio}: ${ing ? "$ " + fmtMoneyRaw(ing.monto).replace(/,00$/, "") : "sin datos"}`;
     const txtFiltro = normalizeSearch(x.c.name + " " + x.rows.map((r) => r.f.code + " " + (r.f.desc || "")).join(" "));
-    cuerpo += `<tbody data-alic-cli="${escapeHtml(txtFiltro)}"${q && !txtFiltro.includes(q) ? ' style="display:none;"' : ""}><tr style="background:var(--surface-2);"><td colspan="3" style="text-align:left;padding:8px 8px;"><b style="font-size:14px;">${escapeHtml(x.c.name)}</b> <span class="hint-sm">${x.rows.length} actividad${x.rows.length === 1 ? "" : "es"}${escapeHtml(ingTxt)}</span></td><td style="text-align:center;">${est === "aplicada" ? chA(x.rows.find((r) => r.estado === "aplicada")) : CH[est]}</td></tr>`;
+    cuerpo += `<tbody data-alic-cli="${escapeHtml(txtFiltro)}" data-cid="${escapeHtml(x.c.id)}"${q && !txtFiltro.includes(q) ? ' style="display:none;"' : ""}><tr style="background:var(--surface-2);"><td colspan="3" style="text-align:left;padding:4px 8px;"><button type="button" class="linklike" data-action="alic-cli-tog" data-key="${escapeHtml(x.c.id)}" title="Mostrar u ocultar las actividades" style="display:inline-flex;align-items:center;gap:8px;padding:4px 2px;text-align:left;white-space:normal;color:inherit;"><span class="alic-tri" style="display:inline-block;width:14px;font-size:13px;color:var(--accent,#a78bfa);">${abierto ? "▾" : "▸"}</span><b style="font-size:14px;">${escapeHtml(x.c.name)}</b></button> <span class="hint-sm">${x.rows.length} actividad${x.rows.length === 1 ? "" : "es"}${escapeHtml(ingTxt)}</span>${(() => { const n = x.rows.filter((r) => r.estado === "decidir" || r.estado === "manual").length; return n ? ` <span class="hint-sm" style="color:#f59e0b;font-weight:600;">· ${n} para completar</span>` : ""; })()}</td><td style="text-align:center;">${est === "aplicada" ? chA(x.rows.find((r) => r.estado === "aplicada")) : CH[est]}</td></tr>`;
     x.rows.forEach((r) => {
       if (solo && r.estado !== "decidir" && r.estado !== "manual") return;
       const open = !!(state.alicInfo || {})[r.key], rate = r.rate;
@@ -7967,15 +7975,15 @@ function alicClienteHtml(g, desde) {
         const t = r.estado === "lista" && r.prop.tipo === "tier" && rate === null ? (() => { const gg = T_TIER(r.f.code); return gg ? fmtPctRaw(gg.bajo) + " % / " + fmtPctRaw(gg.alto) + " %" : "—"; })() : `<b>${pct(rate)}</b>`;
         celda = `${t} <button type="button" class="linklike" data-action="alic-info" data-key="${escapeHtml(r.key)}" title="Por qué" style="display:inline-block;width:16px;height:16px;line-height:14px;text-align:center;border:1px solid var(--muted);border-radius:50%;font-size:10px;color:var(--muted);padding:0;margin-left:4px;">i</button>`;
       }
-      cuerpo += `<tr><td style="${td}" title="${escapeHtml(r.f.code + " — " + (r.f.desc || ""))}"><b>${escapeHtml(r.f.desc || r.f.code)}</b>${escapeHtml(etq)}${r.f.desc ? ` <span class="hint-sm">· ${escapeHtml(r.f.code)}</span>` : ""}</td><td style="${ctr}">${pct(r.actual)}</td><td style="${ctr}">${celda}</td><td style="${ctr}">${chipDe(r)}</td></tr>`;
-      if (open) cuerpo += `<tr><td colspan="4" style="padding:0 6px 6px;"><div style="margin:2px 0 2px 22px;padding:8px 12px;background:var(--surface-2);border-radius:10px;font-size:12.5px;line-height:1.45;border-left:3px solid var(--accent, #a78bfa);text-align:left;white-space:normal;">${escapeHtml(r.prop.motivo)}</div></td></tr>`;
-      if (r.estado === "decidir") cuerpo += `<tr><td colspan="4" style="padding:0 6px 6px;"><div class="hint-sm" style="margin-left:22px;text-align:left;white-space:normal;">${escapeHtml(r.prop.motivo)}</div></td></tr>`;
+      cuerpo += `<tr class="alic-act"${abierto ? "" : ' style="display:none;"'}><td style="${td}" title="${escapeHtml(r.f.code + " — " + (r.f.desc || ""))}"><b>${escapeHtml(r.f.desc || r.f.code)}</b>${escapeHtml(etq)}${r.f.desc ? ` <span class="hint-sm">· ${escapeHtml(r.f.code)}</span>` : ""}</td><td style="${ctr}">${pct(r.actual)}</td><td style="${ctr}">${celda}</td><td style="${ctr}">${chipDe(r)}</td></tr>`;
+      if (open) cuerpo += `<tr class="alic-act"${abierto ? "" : ' style="display:none;"'}><td colspan="4" style="padding:0 6px 6px;"><div style="margin:2px 0 2px 22px;padding:8px 12px;background:var(--surface-2);border-radius:10px;font-size:12.5px;line-height:1.45;border-left:3px solid var(--accent, #a78bfa);text-align:left;white-space:normal;">${escapeHtml(r.prop.motivo)}</div></td></tr>`;
+      if (r.estado === "decidir") cuerpo += `<tr class="alic-act"${abierto ? "" : ' style="display:none;"'}><td colspan="4" style="padding:0 6px 6px;"><div class="hint-sm" style="margin-left:22px;text-align:left;white-space:normal;">${escapeHtml(r.prop.motivo)}</div></td></tr>`;
     });
     cuerpo += `</tbody>`;
   });
   const resumen = `<span style="font-size:13.5px;"><b>${escapeHtml(T_LEY(jur))}</b>: ${nLista ? `<b>${nLista}</b> lista${nLista === 1 ? "" : "s"} para aplicar` : "nada para aplicar"}${nDec ? ` · <b style="color:#f59e0b;">${nDec} para que decidas</b>` : ""}${nMan ? ` · <b style="color:#f59e0b;">${nMan} a mano</b>` : ""}${nAp ? ` · ${nAp} ya aplicada${nAp === 1 ? "" : "s"}` : ""}</span>`;
   return `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--surface-2);border-radius:10px;padding:10px 14px;margin-bottom:12px;">${resumen}${nLista ? `<button type="button" class="btn btn-accent btn-sm" data-action="alic-ap-cli">Aplicar las ${nLista}</button>` : ""}</div>
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><input type="text" data-action="alic-q" value="${escapeHtml(state.alicQ || "")}" placeholder="🔍 Buscar cliente o actividad" style="width:260px;"><label class="hint-sm" style="display:flex;gap:6px;align-items:center;"><input type="checkbox" data-action="alic-solo"${solo ? " checked" : ""}> mostrar sólo lo que falta decidir</label><span style="flex:1;"></span><button type="button" class="btn btn-sm" data-action="alic-vista-act" title="La vista anterior, una fila por actividad">Ver por actividad</button></div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><input type="text" data-action="alic-q" value="${escapeHtml(state.alicQ || "")}" placeholder="🔍 Buscar cliente o actividad" style="width:260px;"><label class="hint-sm" style="display:flex;gap:6px;align-items:center;"><input type="checkbox" data-action="alic-solo"${solo ? " checked" : ""}> mostrar sólo lo que falta decidir</label><span style="flex:1;"></span><button type="button" class="btn btn-sm" data-action="alic-cli-todos" title="Abrir o cerrar las actividades de todos los clientes">${Object.values(state.alicAbierto || {}).some(Boolean) ? "Cerrar todos" : "Abrir todos"}</button><button type="button" class="btn btn-sm" data-action="alic-vista-act" title="La vista anterior, una fila por actividad">Ver por actividad</button></div>
     <div class="table-scroll"><table style="width:100%;table-layout:fixed;"><colgroup><col style="width:44%"><col style="width:12%"><col style="width:26%"><col style="width:18%"></colgroup><thead><tr><th style="text-align:left;">Actividad</th><th style="text-align:center;">2026</th><th style="text-align:center;">2027</th><th style="text-align:center;">Estado</th></tr></thead>${cuerpo || `<tbody><tr><td colspan="4" class="hint-sm" style="text-align:center;padding:16px;">${solo ? "No queda nada por decidir." : "No hay clientes con alícuotas en esta jurisdicción."}</td></tr></tbody>`}</table></div>`;
 }
 function T_LEY(jur) { const T = alicLeyTabla2027(jur); return T ? T.ley.split(" (")[0] + " " + (jur === "CABA" ? "(CABA 2027)" : "(Río Negro 2027)") : "Neuquén 2027"; }
