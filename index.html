@@ -1700,6 +1700,7 @@ function alicEscalaDe(jur, code) {
 }
 function alicTramosVig(jur, code, period) {
   const esc = alicEscalaDe(jur, code); if (!esc) return null;
+  if (period && esc.codesDesde && esc.codesDesde[code] && period < esc.codesDesde[code]) return null;
   const v = (esc.vig || []).filter((x) => x.desde && (!period || x.desde <= period)).sort((a, b) => b.desde.localeCompare(a.desde))[0];
   return v ? { desde: v.desde, tramos: v.tramos, req: esc.req || "", esc } : null;
 }
@@ -1796,6 +1797,7 @@ function alicDeTramos(tramos, ingresos) {
 // En Neuquén (Ley 3589, desde 2027-01) sale de la propia ley, así no queda la que cada cliente tenía cargada de antes:
 // comercio minorista (ap. 2) y reparaciones/otros servicios (ap. 6) 5 %; hotelería, restaurantes, salud, educación y profesionales (ap. 5) 4 %.
 function nqnGeneral2027(code) {
+  code = nqnEq(code);
   if (NQN_AP5_2027.split(" ").includes(code)) return 4;
   if (code === "451211" || code === "451291") return undefined; // vehículos usados: 1,5 % salvo art. 199 del Código Fiscal (se carga a mano)
   return 5;
@@ -7858,9 +7860,10 @@ function alicPropuesta(T, c, f, ci, anio) {
     const es = alicEscalaDe(jur, code);
     if (es) return { tipo: "escala", motivo: `Escala por ingresos "${es.nombre}" (Ley 3589). Abrila desde "Escala" en la vista por actividad.`, ing };
     if (jur === "Neuquén") {
-      const L = nqnAnexo27(code);
-      if (L) { const r = nqnPropuesta27(c, L, code, ing); return { tipo: "fija", rate: r.rate, motivo: r.motivo, ing }; }
-      if (nqnTieneEscala27(code)) return { tipo: "sinley", motivo: "Esta actividad tiene escala por ingresos en la Ley 3589: cargá las escalas 2027 con el botón de arriba.", ing };
+      const ce = nqnEq(code), cambio = ce !== code ? `En la ley 2027 el código ${code} pasó a ser ${ce} (mismo detalle). ` : "";
+      const L = nqnAnexo27(ce);
+      if (L) { const r = nqnPropuesta27(c, L, ce, ing); return { tipo: "fija", rate: r.rate, motivo: cambio + r.motivo, ing }; }
+      if (nqnTieneEscala27(code)) return { tipo: "sinley", motivo: cambio + "Esta actividad tiene escala por ingresos en la Ley 3589: cargá las escalas 2027 con el botón de arriba.", ing };
       const par = nqnParecidos(code);
       return { tipo: "sinley", motivo: "Este código no figura en el Anexo Único de la Ley 3589 (puede haber cambiado de número en 2027)." + (par.length ? " Parecidos en el anexo: " + par.join(", ") + "." : "") + " Escribí la alícuota a mano si cambia.", ing };
     }
@@ -7999,7 +8002,7 @@ function alicClienteHtml(g, desde) {
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><input type="text" data-action="alic-q" value="${escapeHtml(state.alicQ || "")}" placeholder="🔍 Buscar cliente o actividad" style="width:260px;"><label class="hint-sm" style="display:flex;gap:6px;align-items:center;"><input type="checkbox" data-action="alic-solo"${solo ? " checked" : ""}> mostrar sólo lo que falta decidir</label><span style="flex:1;"></span><button type="button" class="btn btn-sm" data-action="alic-cli-todos" title="Abrir o cerrar las actividades de todos los clientes">${Object.values(state.alicAbierto || {}).some(Boolean) ? "Cerrar todos" : "Abrir todos"}</button><button type="button" class="btn btn-sm" data-action="alic-vista-act" title="La vista anterior, una fila por actividad">Ver por actividad</button></div>
     ${!porCli.length ? `<div style="text-align:center;padding:26px 10px;color:var(--muted);"><div style="font-size:26px;color:#4ade80;">✓</div><div style="font-size:14px;margin-top:6px;">${rows.length ? "No quedan alícuotas por aplicar en " + escapeHtml(jur === "Rio Negro" ? "Río Negro" : jur) + "." : "Esta jurisdicción no tiene actividades para actualizar."}</div></div>` : `<div class="table-scroll"><table style="width:100%;table-layout:fixed;"><colgroup><col style="width:44%"><col style="width:12%"><col style="width:26%"><col style="width:18%"></colgroup><thead><tr><th style="text-align:left;">Actividad</th><th style="text-align:center;">2026</th><th style="text-align:center;">2027</th><th style="text-align:center;">Estado</th></tr></thead>${cuerpo || `<tbody><tr><td colspan="4" class="hint-sm" style="text-align:center;padding:16px;">${solo ? "No queda nada por decidir." : "No hay clientes con alícuotas en esta jurisdicción."}</td></tr></tbody>`}</table></div>`}`;
 }
-function T_LEY(jur) { const T = alicLeyTabla2027(jur); return T ? T.ley.split(" (")[0] + " " + (jur === "CABA" ? "(CABA 2027)" : "(Río Negro 2027)") : "Neuquén 2027"; }
+function T_LEY(jur) { const T = alicLeyTabla2027(jur); return T ? T.ley.split(" (")[0] + " " + (jur === "CABA" ? "(CABA 2027)" : "(Río Negro 2027)") : "Ley 3589 (Neuquén 2027)"; }
 function T_TIER(code) { return LEY2027_CABA.tiers.find((g) => g.codes.split(" ").includes(code)); }
 function alicCambia(f) {
   const n = state.alicNuevas || {}, c = state.alicCli || {};
@@ -8038,13 +8041,20 @@ const NQN_COD = {
 // (Los apartados 2, 5 y 6 se manejan con las escalas por ingresos.) Se leyó de un PDF escaneado: ante la duda, verificar contra el anexo.
 const NQN_ANEXO_2027 = "011111:13:0 011112:13:0 011119:13:0 011129:13:0 011130:13:0 011211:13:0 011291:13:0 011299:13:0 011310:13:0 011321:13:0 011329:13:0 011331:13:0 011341:13:0 011342:13:0 011400:13:0 011501:13:0 011509:13:0 011911:13:0 011912:13:0 011990:13:0 012110:13:0 012200:13:0 012311:13:0 012319:13:0 012320:13:0 012410:13:0 012420:13:0 012510:13:0 012591:13:0 012599:13:0 012609:13:0 012701:13:0 012709:13:0 012800:13:0 012900:13:0 013011:13:0 013012:13:0 013013:13:0 013019:13:0 013020:13:0 014113:13:0 014114:13:0 014115:13:0 014121:13:0 014211:13:0 014221:13:0 014300:13:0 014410:13:0 014420:13:0 014430:13:0 014440:13:0 014510:13:0 014520:13:0 014610:13:0 014620:13:0 014710:13:0 014720:13:0 014810:13:0 014820:13:0 014910:13:0 014920:13:0 014930:13:0 014990:13:0 017010:13:0 021010:13:0 021020:13:0 021030:13:0 022010:13:0 022020:13:0 024010:13:0 024020:13:0 031110:13:0 031130:13:0 031200:13:0 032000:13:0 051000:13:0 051014:9:5.5 052000:13:0 061000:12:3:x 062000:12:3:x 072100:13:0 072910:13:0 072990:13:0 081100:13:0 081200:13:0 081300:13:0 081400:13:0 089110:13:0 089120:13:0 089200:13:0 089300:13:0 091001:12:3.5 091002:12:3.5 091003:12:3.5 091009:12:3.5 101011:8:1.5 101012:8:1.5 101013:8:1.5 101020:8:1.5 101030:8:1.5 101040:8:1.5 101091:8:1.5 101099:8:1.5 102001:8:1.5 102002:8:1.5 102003:8:1.5 103011:8:1.5 103012:8:1.5 103020:8:1.5 103030:8:1.5 103091:8:1.5 103099:8:1.5 104011:8:1.5 104012:8:1.5 104013:8:1.5 104020:8:1.5 105010:8:1.5 105020:8:1.5 105030:8:1.5 105090:8:1.5 106131:8:1.5 106139:8:1.5 106200:8:1.5 107110:8:1.5 107121:8:1.5 107129:8:1.5 107200:8:1.5 107301:8:1.5 107309:8:1.5 107410:8:1.5 107420:8:1.5 107500:8:1.5 107911:8:1.5 107912:8:1.5 107920:8:1.5 107931:8:1.5 107939:8:1.5 107991:8:1.5 107992:8:1.5 107999:8:1.5 108000:8:1.5 110100:8:4 110211:8:4 110212:8:4 110290:8:4 110300:8:4 110411:8:1.5 110412:8:1.5 110420:8:1.5 110491:8:1.5 110492:8:1.5 120010:8:4 120091:8:4 120099:8:4 131110:8:1.5 131120:8:1.5 131131:8:1.5 131132:8:1.5 131139:8:1.5 131202:8:1.5 131209:8:1.5 131300:8:1.5 139201:8:1.5 139202:8:1.5 139203:8:1.5 139204:8:1.5 139209:8:1.5 139300:8:1.5 139400:8:1.5 139900:8:1.5 141110:8:1.5 141120:8:1.5 141130:8:1.5 141140:8:1.5 141191:8:1.5 141199:8:1.5 141201:8:1.5 141202:8:1.5 142000:8:1.5 143010:8:1.5 143020:8:1.5 150306:7:2 151100:8:1.5 151200:8:1.5 152011:8:1.5 152021:8:1.5 152031:8:1.5 152040:8:1.5 161001:8:1.5 161002:8:1.5 162100:8:1.5 162201:8:1.5 162202:8:1.5 162300:8:1.5 162901:8:1.5 162902:8:1.5 162903:8:1.5 162909:8:1.5 170101:8:1.5 170102:8:4 170201:8:4 170202:8:4 170990:8:4 181101:14:0 181109:8:1.5 181200:8:1.5 191000:8:1.5 192001:12:3.5:x 192002:12:3.5:x 201110:8:1.5 201120:8:1.5 201130:8:1.5 201140:8:1.5 201180:8:1.5 201191:12:3.5:x 201199:8:1.5 201210:8:1.5 201220:8:1.5 201300:8:1.5 201401:8:1.5 201409:8:1.5 202101:8:1.5 202200:8:1.5 202311:8:1.5 202312:8:1.5 202320:8:1.5 202906:8:1.5 202907:8:1.5 202908:8:1.5 203000:8:1.5 210010:8:1.5 210020:8:1.5 210030:8:1.5 210090:8:1.5 221110:8:1.5 221901:8:1.5 221909:8:1.5 222010:8:1.5 231010:8:1.5 231020:8:1.5 231090:8:1.5 239100:8:1.5 239201:8:1.5 239202:8:1.5 239209:8:1.5 239310:8:1.5 239391:8:1.5 239399:8:1.5 239410:8:1.5 239421:8:1.5 239422:8:1.5 239510:8:1.5 239592:8:1.5 239593:8:1.5 239600:8:1.5 239900:8:1.5 241001:8:1.5 241009:8:1.5 242090:8:1.5 243100:8:1.5 243200:8:1.5 251101:8:1.5 251102:8:1.5 251200:8:1.5 251300:8:1.5 252000:8:1.5 259100:8:1.5 259200:8:1.5 259301:8:1.5 259302:8:1.5 259309:8:1.5 259910:8:1.5 259991:8:1.5 259992:8:1.5 259993:8:1.5 259999:8:1.5 261000:8:1.5 262000:8:1.5 263000:8:1.5 264000:8:1.5 265101:8:1.5 265102:8:1.5 265200:8:1.5 266010:8:1.5 266090:8:1.5 267001:8:1.5 267002:8:1.5 268000:8:1.5 271010:8:1.5 271020:8:1.5 272000:8:1.5 273110:8:1.5 273190:8:1.5 274000:8:1.5 275010:8:1.5 275020:8:1.5 275091:8:1.5 275092:8:1.5 275099:8:1.5 279000:8:1.5 281201:8:1.5 281301:8:1.5 281400:8:1.5 281500:8:1.5 281600:8:1.5 281700:8:1.5 281900:8:1.5 282110:8:1.5 282120:8:1.5 282130:8:1.5 282200:8:1.5 282300:8:1.5 282400:8:1.5 282500:8:1.5 282600:8:1.5 282901:8:1.5 282909:8:1.5 291000:8:1.5 292000:8:1.5 293011:8:1.5 293090:8:1.5 301100:8:1.5 301200:8:1.5 302000:8:1.5 303000:8:1.5 309100:8:1.5 309200:8:1.5 309900:8:1.5 310010:8:1.5 310020:8:1.5 310030:8:1.5 321011:8:1.5 321012:8:1.5 321020:8:1.5 322001:8:1.5 323001:8:1.5 329010:8:1.5 329020:8:1.5 329030:8:1.5 329040:8:1.5 329091:8:1.5 329099:8:1.5 351120:11:3.5 352010:12:3.5:x 352021:12:3 353001:8:1.5 360010:8:1.5 360020:8:1.5 382010:8:1.5 382020:8:1.5 403120:12:3 410011:7:2.25 410021:7:2.25 421000:7:2.25 422100:7:2 422200:7:2.25 429010:7:2.25 429090:7:2.25 431100:7:2 431210:7:2 431220:7:2 432110:7:2 432190:7:2 432910:7:2 432920:7:2 432990:7:2 433010:7:2 433020:7:2 433030:7:2 433040:7:2 433090:7:2 439910:7:2 439990:7:2.25 451093:9:5.5 453100:1:5 454012:14:0 461012:9:5.5 461013:9:5.5 461019:9:5.5 461021:9:5.5 461022:9:5.5 461029:9:5.5 461031:9:5.5 461040:9:5.5 461094:9:5.5 461095:9:5.5 462111:1:5 462112:1:5 462120:1:5 462131:1:5 462132:1:5 462190:1:5 462201:1:5 462209:1:5 463111:1:5 463112:1:5 463121:1:5 463129:1:5 463130:1:5 463140:1:5 463151:1:5 463152:1:5 463153:1:5 463154:1:5 463159:1:5 463160:1:5 463170:1:5 463180:1:5 463191:1:5 463199:1:5 463211:1:5 463212:1:5 463219:1:5 463220:1:5 463300:9:5.5 464111:1:5 464112:1:5 464113:1:5 464114:1:5 464119:1:5 464121:1:5 464122:1:5 464129:1:5 464130:1:5 464141:1:5 464142:1:5 464149:1:5 464150:1:5 464211:14:0 464212:14:0 464221:1:5 464222:1:5 464223:1:5 464310:1:4 464320:1:5 464330:1:5 464340:1:5 464410:1:5 464420:1:5 464501:1:5 464502:1:5 464610:1:5 464620:1:5 464631:1:5 464632:1:5 464910:1:5 464920:1:5 464930:1:5 464940:1:5 464950:1:5 464991:1:5 464999:1:5 465100:1:5 465210:1:5 465220:1:5 465310:1:5 465320:1:5 465330:1:5 465340:1:5 465350:1:5 465360:1:5 465390:1:5 465400:1:5 465500:1:5 465610:1:5 465690:1:5 465910:1:5 465920:1:5 465930:1:5 465990:1:5 466111:12:3 466112:12:3 466122:12:3 466123:12:3 466200:1:5 466310:1:5 466320:1:5 466330:1:5 466340:1:5 466350:1:5 466360:1:5 466370:1:5 466391:1:5 466399:1:5 466910:1:5 466920:1:5 466931:1:5 466932:1:5 466939:1:5 466940:1:5 466990:1:5 469010:1:5 469090:1:5 471192:9:5.5 473001:12:1.5:x 473002:12:3.5:x 473003:12:1.5:x 473009:12:5 476111:14:0 476121:14:0 476122:14:0 477461:12:1.5:x 477462:12:3.5:x 477469:12:1.5:x 477820:14:0 491110:3:2 491120:3:2 491201:12:3 491209:3:2 492110:3:2 492120:3:2 492130:3:2 492140:3:2 492150:3:2 492160:3:2 492170:3:2 492180:3:2 492190:3:2 492210:3:2 492221:3:2 492229:3:2 492230:3:2 492240:3:2 492250:3:2 492280:3:2 492299:3:2 493110:12:3 493200:12:3 501100:3:2 501209:3:2 502101:3:2 502200:3:2 511000:3:2 512000:3:2 530010:4:5.5 581100:14:0 581200:8:1.5 591200:1:5 592000:8:1.5 611090:4:5.5 612000:4:6.5 613000:4:5.5 614010:4:5.5 614090:4:5.5 619000:4:5.5 620101:14:0 620102:14:0 620103:14:0 631203:9:5.5 631204:9:5.5 641100:10:9 641910:10:9 641920:10:9 641930:10:9 641941:10:9 641942:10:9 641943:10:9 642000:10:9 643001:10:9 643009:10:8.25 649100:10:9 649210:10:9 649220:10:8.25 649291:10:8.25 649292:10:8.25 649299:10:9 649910:10:8.25 649991:10:8.25 649999:10:8.25 651110:9:5.5 651130:9:5.5 651210:9:5.5 651310:14:0 651320:14:0 653000:9:5.5 661111:10:8.25 661131:9:5.5 661910:9:5.5 661920:9:5.5 661930:9:5.5 661991:9:5.5 661992:9:5.5 661994:9:5.5 661999:10:8.25 662010:9:5.5 662020:9:5.5 663000:9:5.5 682010:9:5.5 682091:9:5.5 682099:9:5.5 702091:14:0 702092:14:0 702099:14:0 711001:7:2 791102:9:5.5 791202:9:5.5 801010:3:2 829100:10:8.25 829901:9:5.5 841100:14:0 841200:14:0 841300:14:0 841900:14:0 842100:14:0 842200:14:0 842300:14:0 842400:14:0 842500:14:0 910100:14:0 910200:14:0 910300:14:0 910900:14:0 942000:14:0 949100:14:0 949200:14:0 949910:14:0 949920:14:0 949930:14:0 949990:14:0 990000:14:0";
 const NQN_AP_NOM = { 1: "Comercialización mayorista (art. 4)", 3: "Servicios de transporte (art. 5)", 4: "Correo y telecomunicaciones (art. 5)", 7: "Construcción (art. 5)", 8: "Industria manufacturera (art. 6)", 9: "Intermediación / comisiones (art. 7)", 10: "Servicios financieros (art. 8)", 11: "Electricidad (art. 9)", 12: "Hidrocarburífera (art. 10)", 13: "Actividades primarias (art. 11)", 14: "Exenciones (art. 11)" };
+// Códigos de actividad que cambiaron de número en la ley 2027 (mismo detalle): código que carga el cliente : código del anexo.
+const NQN_EQUIV = "012590:012599 107930:107939 201190:201199 329090:329099 462110:462111 476110:476111 476120:476121 491200:491209 492290:492299 501200:501209 620100:620104 631110:631119 631120:631129 649290:649299 780000:780009 791100:791101 791200:791201 812090:812099 822000:822009 829900:829909";
+let _nqnEq = null;
+function nqnEq(code) {
+  if (!_nqnEq) { _nqnEq = {}; NQN_EQUIV.split(" ").forEach((x) => { const p = x.split(":"); _nqnEq[p[0]] = p[1]; }); }
+  return _nqnEq[code] || code;
+}
 let _nqn27 = null;
 function nqnAnexo27(code) {
   if (!_nqn27) { _nqn27 = {}; NQN_ANEXO_2027.split(" ").forEach((x) => { const p = x.split(":"); _nqn27[p[0]] = { ap: Number(p[1]), rate: Number(p[2]), x: p[3] === "x" }; }); }
   return _nqn27[code];
 }
 function nqnParecidos(code) { nqnAnexo27("0"); const pre = String(code).slice(0, 5); return Object.keys(_nqn27).filter((k) => k.startsWith(pre)).slice(0, 4).map((k) => k + " (" + fmtPctRaw(_nqn27[k].rate) + " %)"); }
-function nqnTieneEscala27(code) { return NQN_COD.A.split(" ").includes(code) || NQN_COD.B.split(" ").includes(code) || NQN_AP5_2027.split(" ").includes(code); }
+function nqnTieneEscala27(code) { code = nqnEq(code); return NQN_COD.A.split(" ").includes(code) || NQN_COD.B.split(" ").includes(code) || NQN_AP5_2027.split(" ").includes(code); }
 // Alícuota 2027 de una actividad de Neuquén que no tiene escala por ingresos, según el apartado del anexo.
 function nqnPropuesta27(c, L, code, ing) {
   const nom = NQN_AP_NOM[L.ap] || "Ley 3589", pc = (v) => fmtPctRaw(v) + " %";
@@ -8136,10 +8146,23 @@ function alicEscalaNqn2027Cargar() {
   e.alicEscalas.nqn_B5 = { id: "nqn_B5", jur: jc, nombre: "Escala B · hotelería, salud, educación y profesionales (ap. 5)", req: B.req || "micropeq", codes: ap5.slice(), vig: JSON.parse(JSON.stringify(vig26)).concat([{ desde: "2027-01", tramos: [{ hasta: 500000000, alic: 2 }, { hasta: 1000000000, alic: 3 }, { hasta: null, alic: null }] }]) };
   // un código no puede estar en dos escalas
   Object.values(e.alicEscalas).forEach((o) => { if (o.jur === jc && o.id !== "nqn_B5") o.codes = (o.codes || []).filter((c) => !ap5.includes(c)); });
+  nqnEquivEnEscalas();
   persistExtras();
   state.alicMsg = "";
   render();
   showToast("Escalas 2027 (Ley 3589) cargadas desde enero 2027. Los períodos de 2026 no cambian.");
+}
+// Los códigos viejos que cambiaron de número (NQN_EQUIV) entran a la escala de su código nuevo, pero sólo desde 2027-01 (antes siguen como estaban).
+function nqnEquivEnEscalas() {
+  const e = getExtras(); if (!e.alicEscalas) return false; let cambio = false;
+  Object.keys((nqnEq("0"), _nqnEq)).forEach((viejo) => {
+    const nuevo = _nqnEq[viejo]; if (viejo === nuevo) return;
+    const esc = Object.values(e.alicEscalas).find((x) => x.jur === "Neuquén" && (x.codes || []).includes(nuevo) && (x.vig || []).some((v) => v.desde >= "2027-01"));
+    if (!esc || esc.codes.includes(viejo) || alicEscalaDe("Neuquén", viejo)) return;
+    esc.codes.push(viejo); esc.codesDesde = esc.codesDesde || {}; esc.codesDesde[viejo] = "2027-01"; cambio = true;
+  });
+  if (cambio) persistExtras();
+  return cambio;
 }
 function alicEscalaNqnCargar() {
   const e = getExtras(), jc = "Neuquén";
@@ -8371,6 +8394,7 @@ function alicTablaHtml(filas, desde) {
     ${filas.map((f) => alicFilaHtml(f, desde)).join("")}</table>`;
 }
 function renderAlicView() {
+  nqnEquivEnEscalas();
   if (!state.alicDesde) state.alicDesde = alicDesdeDefault();
   if (!state.alicNuevas) state.alicNuevas = {};
   if (!state.alicOpen) state.alicOpen = {};
