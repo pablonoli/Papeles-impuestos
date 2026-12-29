@@ -4597,11 +4597,29 @@ async function mipymePdfGuardar(clientId, x, file) {
 }
 async function mipymePdfBorrar(clientId, x) { try { await mipymeIdbOp("readwrite", (st) => st.delete(mipymePdfKey(clientId, x))); if (state.mipymePdfs) state.mipymePdfs.delete(mipymePdfKey(clientId, x)); } catch (e) {} }
 function mipymePdfTiene(clientId, x) { return !!(state.mipymePdfs && state.mipymePdfs.has(mipymePdfKey(clientId, x))); }
+// PDF de la ley de cada jurisdicción (se guarda en este navegador, junto a los certificados MiPyME).
+function leyKey(jur, desde) { return "ley|" + jur + "|" + String(desde || "").slice(0, 4); }
+function leyTiene(jur, desde) { return !!(state.mipymePdfs && state.mipymePdfs.has(leyKey(jur, desde))); }
+async function leyGuardar(jur, desde, file) {
+  if (!file) return;
+  if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") { showToast("Elegí un archivo PDF."); return; }
+  try { await mipymeIdbOp("readwrite", (st) => st.put(file, leyKey(jur, desde))); state.mipymePdfs = state.mipymePdfs || new Set(); state.mipymePdfs.add(leyKey(jur, desde)); showToast("Ley guardada en este navegador."); }
+  catch (e) { showToast("El navegador no dejó guardar el PDF (" + ((e && (e.message || e.name)) || "error") + ")."); }
+  render();
+}
+async function leyVer(jur, desde) {
+  let blob = null; try { blob = await mipymeIdbOp("readonly", (st) => st.get(leyKey(jur, desde))); } catch (e) {}
+  if (!blob) { showToast("La ley no está guardada en este navegador. Volvé a subirla con 'Reemplazar'."); if (state.mipymePdfs) state.mipymePdfs.delete(leyKey(jur, desde)); render(); return; }
+  const u = URL.createObjectURL(blob.type === "application/pdf" ? blob : new Blob([blob], { type: "application/pdf" }));
+  const w = window.open(u, "_blank");
+  if (!w) { const a = document.createElement("a"); a.href = u; a.download = "Ley " + jur + " " + String(desde).slice(0, 4) + ".pdf"; document.body.appendChild(a); a.click(); a.remove(); }
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
 async function mipymePdfCargarClaves() {
   if (state.mipymePdfs) return;
   state.mipymePdfs = new Set();
   try { const ks = await mipymeIdbOp("readonly", (st) => st.getAllKeys()); (ks || []).forEach((k) => state.mipymePdfs.add(k)); } catch (e) {}
-  if (state.view === "mipyme") render();
+  if (state.view === "mipyme" || state.view === "alic") render();
 }
 async function mipymePdfDescargar(clientId, nro, desde) {
   const c = getClient(clientId), x = mipymeCerts(c).find((y) => (y.nro || "") === nro && y.desde === desde);
@@ -5458,6 +5476,7 @@ document.addEventListener("click", (e) => {
     else if (a === "alic-tamano-auto") alicTamanoAuto();
     else if (a === "mipyme-filtro") { state.mipymeFiltro = btn.dataset.f; render(); }
     else if (a === "mipyme-pdf") mipymePdfDescargar(btn.dataset.clientid, btn.dataset.nro, btn.dataset.desde);
+    else if (a === "ley-ver") leyVer(btn.dataset.jur, btn.dataset.desde);
     else if (a === "mipyme-abrir") { state.mipymeAbierto[btn.dataset.clientid] = !state.mipymeAbierto[btn.dataset.clientid]; render(); }
     else if (a === "mipyme-cerrar-aviso") { state.mipymeMsg = null; render(); }
     else if (a === "mipyme-borrar") { if (confirm("¿Borrar este certificado? No se puede deshacer.")) { const cx = getClient(btn.dataset.clientid), xx = mipymeCerts(cx).find((x) => (x.nro || "") === btn.dataset.nro && x.desde === btn.dataset.desde); if (xx) mipymePdfBorrar(cx.id, xx); mutateClient(btn.dataset.clientid, (c) => { c.mipyme.certs = (c.mipyme.certs || []).filter((x) => !((x.nro || "") === btn.dataset.nro && x.desde === btn.dataset.desde)); }); render(); } }
@@ -5503,6 +5522,7 @@ document.addEventListener("change", (e) => {
   const t = e.target, a = t.dataset && t.dataset.action;
   if (!a) return;
   if (a === "rntxt-inicio") { const v = parseInt(String(t.value).replace(/\D/g, ""), 10); state.rnInicio = state.rnInicio || {}; if (isNaN(v)) delete state.rnInicio[t.dataset.key]; else state.rnInicio[t.dataset.key] = v; render(); return; }
+  if (a === "ley-file") { const f = (t.files || [])[0]; const jur = t.dataset.jur, desde = t.dataset.desde; t.value = ""; if (f) leyGuardar(jur, desde, f); return; }
   if (a === "mipyme-file") { const fs = Array.from(t.files || []); t.value = ""; if (fs.length) mipymeCargarArchivos(fs); return; }
   if (a === "rntxt-file") { const fs = Array.from(t.files || []); t.value = ""; rnTxtCargar(fs); return; }
   if (a === "import-compras-file") {
@@ -7998,7 +8018,12 @@ function alicClienteHtml(g, desde) {
     cuerpo += `</tbody>`;
   });
   const resumen = `<span style="font-size:13.5px;"><b>${escapeHtml(T_LEY(jur))}</b></span>`;
-  return `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--surface-2);border-radius:10px;padding:10px 14px;margin-bottom:12px;">${resumen}${nLista ? `<button type="button" class="btn btn-accent btn-sm" data-action="alic-ap-cli">Aplicar las ${nLista}</button>` : ""}</div>
+  mipymePdfCargarClaves();
+  const leyDatos = `data-jur="${escapeHtml(jur)}" data-desde="${escapeHtml(desde)}"`;
+  const leyBtns = leyTiene(jur, desde)
+    ? `<button type="button" class="btn btn-sm" data-action="ley-ver" ${leyDatos}>📄 Ver ley</button><label class="btn btn-sm" style="cursor:pointer;opacity:.8;">Reemplazar<input type="file" accept=".pdf,application/pdf" style="display:none;" data-action="ley-file" ${leyDatos}></label>`
+    : `<label class="btn btn-sm" style="cursor:pointer;" title="Guardá el PDF de la ley para abrirlo desde acá">📎 Guardar ley (PDF)<input type="file" accept=".pdf,application/pdf" style="display:none;" data-action="ley-file" ${leyDatos}></label>`;
+  return `<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--surface-2);border-radius:10px;padding:10px 14px;margin-bottom:12px;">${resumen}<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">${leyBtns}${nLista ? `<button type="button" class="btn btn-accent btn-sm" data-action="alic-ap-cli">Aplicar las ${nLista}</button>` : ""}</span></div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><input type="text" data-action="alic-q" value="${escapeHtml(state.alicQ || "")}" placeholder="🔍 Buscar cliente o actividad" style="width:260px;"><label class="hint-sm" style="display:flex;gap:6px;align-items:center;"><input type="checkbox" data-action="alic-solo"${solo ? " checked" : ""}> mostrar sólo lo que falta decidir</label><span style="flex:1;"></span><button type="button" class="btn btn-sm" data-action="alic-cli-todos" title="Abrir o cerrar las actividades de todos los clientes">${Object.values(state.alicAbierto || {}).some(Boolean) ? "Cerrar todos" : "Abrir todos"}</button><button type="button" class="btn btn-sm" data-action="alic-vista-act" title="La vista anterior, una fila por actividad">Ver por actividad</button></div>
     ${!porCli.length ? `<div style="text-align:center;padding:26px 10px;color:var(--muted);"><div style="font-size:26px;color:#4ade80;">✓</div><div style="font-size:14px;margin-top:6px;">${rows.length ? "No quedan alícuotas por aplicar en " + escapeHtml(jur === "Rio Negro" ? "Río Negro" : jur) + "." : "Esta jurisdicción no tiene actividades para actualizar."}</div></div>` : `<div class="table-scroll"><table style="width:100%;table-layout:fixed;"><colgroup><col style="width:44%"><col style="width:12%"><col style="width:26%"><col style="width:18%"></colgroup><thead><tr><th style="text-align:left;">Actividad</th><th style="text-align:center;">2026</th><th style="text-align:center;">2027</th><th style="text-align:center;">Estado</th></tr></thead>${cuerpo || `<tbody><tr><td colspan="4" class="hint-sm" style="text-align:center;padding:16px;">${solo ? "No queda nada por decidir." : "No hay clientes con alícuotas en esta jurisdicción."}</td></tr></tbody>`}</table></div>`}`;
 }
