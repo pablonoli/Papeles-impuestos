@@ -4471,7 +4471,14 @@ function renderEvolucionTab(client) {
     const f = (v) => (v == null ? `<span class="hint-sm">—</span>` : fmtMoney(v));
     const sal = (v) => (v == null ? `<span class="hint-sm">—</span>` : v > 0 ? `<span class="evo-t-pagar">▲ ${fmtMoney(v)} a pagar</span>` : v < 0 ? `<span class="evo-t-favor">▼ ${fmtMoney(-v)} a favor</span>` : "Saldo cero");
     body = `<div class="card"><div class="card-body"><div class="table-scroll"><table style="min-width:860px;"><tr><th style="text-align:left;">Período</th>${ivaOn ? "<th>Ventas netas</th><th>Ventas totales</th><th>Compras netas</th><th>Compras totales</th><th>Ventas − compras (netas)</th>" : hayVentas ? "<th>Ventas</th>" : ""}${taxes.length ? `<th>Saldo ${escapeHtml((taxes.find((t) => t[0] === state.evoTax) || [0, ""])[1])}</th>` : ""}</tr>
-      ${datos.slice().reverse().map((d) => `<tr><td style="text-align:left;">${periodLabel(d.period)}</td>${ivaOn ? `<td class="num">${f(d.ventasNetas)}</td><td class="num">${f(d.ventasTotales)}</td><td class="num">${f(d.comprasNetas)}</td><td class="num">${f(d.comprasTotales)}</td><td class="num">${d.ventasNetas == null || d.comprasNetas == null ? f(null) : fmtMoney(round2(d.ventasNetas - d.comprasNetas))}</td>` : hayVentas ? `<td class="num">${f(d.ventasNetas)}</td>` : ""}${taxes.length ? `<td class="num">${sal(d.saldo)}</td>` : ""}</tr>`).join("")}
+      ${datos.map((d) => `<tr><td style="text-align:left;">${periodLabel(d.period)}</td>${ivaOn ? `<td class="num">${f(d.ventasNetas)}</td><td class="num">${f(d.ventasTotales)}</td><td class="num">${f(d.comprasNetas)}</td><td class="num">${f(d.comprasTotales)}</td><td class="num">${d.ventasNetas == null || d.comprasNetas == null ? f(null) : fmtMoney(round2(d.ventasNetas - d.comprasNetas))}</td>` : hayVentas ? `<td class="num">${f(d.ventasNetas)}</td>` : ""}${taxes.length ? `<td class="num">${sal(d.saldo)}</td>` : ""}</tr>`).join("")}
+      ${(() => {
+        const tot = (k) => { const v = datos.map((d) => d[k]).filter((x) => x != null); return v.length ? round2(v.reduce((a, b) => a + b, 0)) : null; };
+        const tf = (v) => (v == null ? `<span class="hint-sm">—</span>` : `<b>${fmtMoney(v)}</b>`);
+        const par = datos.filter((d) => d.ventasNetas != null && d.comprasNetas != null);
+        const dif = par.length ? round2(par.reduce((a, d) => a + d.ventasNetas - d.comprasNetas, 0)) : null;
+        return `<tr style="border-top:2px solid var(--border);"><td style="text-align:left;"><b>Total</b></td>${ivaOn ? `<td class="num">${tf(tot("ventasNetas"))}</td><td class="num">${tf(tot("ventasTotales"))}</td><td class="num">${tf(tot("comprasNetas"))}</td><td class="num">${tf(tot("comprasTotales"))}</td><td class="num">${tf(dif)}</td>` : hayVentas ? `<td class="num">${tf(tot("ventasNetas"))}</td>` : ""}${taxes.length ? `<td class="num"><span class="hint-sm">—</span></td>` : ""}</tr>`;
+      })()}
     </table></div></div></div>`;
   } else {
     const card = (titulo, hint, svg) => `<div class="card"><div class="card-head"><h3>${titulo}</h3><span class="hint">${hint}</span></div><div class="card-body">${svg}</div></div>`;
