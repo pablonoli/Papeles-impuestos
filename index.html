@@ -7844,7 +7844,47 @@ const ALIC_OPC_CABA = {
   "681098": [{ k: "alq", t: "Alquiler de inmuebles 1,5 %", rate: 1.5 }, { k: "tur", t: "Alquiler turístico 6 %", rate: 6 }, { k: "otro", t: "Otros servicios inmobiliarios 3 % / 5 %", tier: "caba27_serv" }],
   "960910": [{ k: "mas", t: "Masajes y baños 6 %", rate: 6 }, { k: "spa", t: "Estética y spa 3 % / 5 %", tier: "caba27_serv" }],
 };
-function alicVistaCliente(jur) { return !state.alicVistaAct && state.alicDesde === "2027-01" && (jur === "CABA" || jur === "Rio Negro" || jur === "Neuquén"); }
+// ---- Santa Fe 2027 (Ley 14.504): las alícuotas por actividad no cambian; cambian topes y beneficios ----
+const SFE_JUR = "Santa Fé", SFE_TOPE_IND = 1700000000;
+// Ingresos totales del cliente en el año (todas las jurisdicciones): salen de las ventas netas de IVA, o de la base de IIBB si no tiene IVA.
+function sfeTotalAnio(c, anio) {
+  try {
+    const d = evoDatos(c, anio + "-12", 12).filter((x) => periodYear(x.period) === Number(anio) && x.ventasNetas != null);
+    return d.length ? { monto: round2(d.reduce((a, x) => a + x.ventasNetas, 0)), meses: d.length } : null;
+  } catch (e) { return null; }
+}
+function sfePersona(c) {
+  const p = String(c.cuit || "").replace(/\D/g, "").slice(0, 2);
+  return ["30", "33", "34"].includes(p) ? "sociedad" : ["20", "23", "24", "27"].includes(p) ? "humana" : "";
+}
+function sfeRegla27(c, f, ing, anio, ci) {
+  const code = String(f.code), div = Number(code.slice(0, 2)), dec = (getExtras().alicDecis || {})[c.id + "|" + f.jur + "|" + code];
+  const m = (v) => "$ " + fmtMoneyRaw(v).replace(/,00$/, "");
+  const decidir = (motivo, opc) => {
+    const o = dec && opc.find((x) => x.k === dec.k);
+    if (o) return { tipo: "decidida", rate: o.rate, motivo: `Elegiste: ${o.t}.`, ing, opc, dec };
+    return { tipo: "decidir", motivo, opc, ing };
+  };
+  if (div >= 10 && div <= 33) {
+    const tot = sfeTotalAnio(c, anio);
+    const opc = [{ k: "exe", t: "Exenta: ingresos del año anterior hasta $ 1.700 millones", rate: 0 }, { k: "ind", t: "1,5 %: industria con ingresos de más de $ 1.700 millones", rate: 1.5 }, { k: "pub", t: "4,5 %: venta directa al público de su producción", rate: 4.5 }];
+    const nota = " Si vende directo al público, esa parte va al 4,5 %. Algunas industrias tienen alícuota propia (panificación, faena, etc.): revisalo.";
+    const dato = tot ? `Ingresos totales ${anio} del cliente (todas las jurisdicciones, ${tot.meses} mes${tot.meses === 1 ? "" : "es"} cargado${tot.meses === 1 ? "" : "s"}): ${m(tot.monto)}.` : `No hay ingresos ${anio} cargados.`;
+    if (dec) return decidir("", opc);
+    if (tot && tot.monto > SFE_TOPE_IND) return { tipo: "fija", rate: 1.5, motivo: `Industria: ${dato} Supera $ 1.700 millones, así que paga 1,5 %.` + nota, ing };
+    if (tot && tot.meses >= 12) return { tipo: "fija", rate: 0, motivo: `Industria: ${dato} No supera $ 1.700 millones: queda exenta (puede requerir trámite ante la API).` + nota, ing };
+    return decidir(`Industria: ${dato} Exenta si el año anterior no superó $ 1.700 millones; 1,5 % si lo superó.` + nota, opc);
+  }
+  if (code.startsWith("6810")) {
+    const per = sfePersona(c);
+    if (per === "sociedad") return { tipo: "fija", rate: 4.5, motivo: "Locación de inmuebles: el beneficio de no tributar hasta $ 45 millones no vale para sociedades, SAS ni fideicomisos. Paga 4,5 %.", ing };
+    const opc = [{ k: "exe", t: "No tributa: locación urbana hasta $ 45 millones en el año anterior", rate: 0 }, { k: "pag", t: "4,5 %: supera el tope o no corresponde", rate: 4.5 }];
+    return decidir("Locación de inmuebles: no tributa si en el año anterior cobró hasta $ 45 millones por locación urbana (vale sólo para personas humanas).", opc);
+  }
+  if (div === 77 && !code.startsWith("774")) return { tipo: "fija", rate: 4.5, motivo: "Locación de cosas muebles: 4,5 %, sin cambios en 2027.", ing };
+  return { tipo: "fija", rate: ci.actual, motivo: `Santa Fe 2027 (Ley 14.504) no cambia las alícuotas por actividad: sigue en ${fmtPctRaw(ci.actual)} %. Cambiaron los topes de acopiadores, faena, cueros, cooperativas y bancos: si es tu caso, revisalo.`, ing };
+}
+function alicVistaCliente(jur) { return !state.alicVistaAct && state.alicDesde === "2027-01" && (jur === "CABA" || jur === "Rio Negro" || jur === "Neuquén" || jur === SFE_JUR); }
 let _alicTabla27 = {};
 function alicLeyTabla2027(jur) {
   if (_alicTabla27[jur]) return _alicTabla27[jur];
@@ -7859,6 +7899,8 @@ function alicLeyTabla2027(jur) {
     LEY2027_CABA.art19.split(" ").forEach((x) => { const [c, r] = x.split(":"); T.rate[c] = Number(r); T.origen[c] = "art19"; });
     LEY2027_CABA.tiers.forEach((g) => g.codes.split(" ").forEach((c) => { T.tier[c] = g; }));
     LEY2027_CABA.revisar.forEach((c) => { T.revisar[c] = ALIC_OPC_CABA[c] ? "opc" : "var"; });
+  } else if (jur === SFE_JUR) {
+    T.ley = "Ley 14.504 (Santa Fe 2027)"; T.regla = sfeRegla27;
   } else return null;
   T.buscar = (c) => (c in T.rate ? c : (c + "/0") in T.rate ? c + "/0" : T.base(c) + "/0" in T.rate ? T.base(c) + "/0" : T.base(c) in T.rate ? T.base(c) : undefined);
   _alicTabla27[jur] = T; return T;
@@ -7883,6 +7925,7 @@ function alicPropuesta(T, c, f, ci, anio) {
   const ing = ingresosJur(c, anio, jur);
   const porTramo = (g) => { if (!ing) return null; return ing.monto <= g.hasta ? g.bajo : g.alto; };
   const txtTier = (g) => `${g.nombre}: ${fmtPctRaw(g.bajo)} % hasta $ ${fmtMoneyRaw(g.hasta).replace(/,00$/, "")} de ingresos del año anterior, ${fmtPctRaw(g.alto)} % arriba.` + (ing ? ` Ingresos ${jur} ${anio} de este cliente: $ ${fmtMoneyRaw(ing.monto).replace(/,00$/, "")}.` : ` Falta cargar los ingresos ${jur} ${anio}.`);
+  if (T && T.regla) return T.regla(c, f, ing, anio, ci);
   if (!T) {
     const es = alicEscalaDe(jur, code);
     if (es) return { tipo: "escala", motivo: `Escala por ingresos "${es.nombre}" (Ley 3589). Abrila desde "Escala" en la vista por actividad.`, ing };
@@ -7999,7 +8042,10 @@ function alicClienteHtml(g, desde) {
     const ingTxt = "";
     const txtFiltro = normalizeSearch(x.c.name + " " + x.rows.map((r) => r.f.code + " " + (r.f.desc || "")).join(" "));
     cuerpo += `<tbody data-alic-cli="${escapeHtml(txtFiltro)}" data-cid="${escapeHtml(x.c.id)}"${q && !txtFiltro.includes(q) ? ' style="display:none;"' : ""}><tr style="background:var(--surface-2);"><td colspan="3" style="text-align:left;padding:4px 8px;"><button type="button" class="linklike" data-action="alic-cli-tog" data-key="${escapeHtml(x.c.id)}" title="Mostrar u ocultar las actividades" style="display:inline-flex;align-items:center;gap:8px;padding:4px 2px;text-align:left;white-space:normal;color:inherit;"><span class="alic-tri" style="display:inline-block;width:14px;font-size:13px;color:var(--accent,#a78bfa);">${abierto ? "▾" : "▸"}</span><b style="font-size:14px;">${escapeHtml(x.c.name)}</b></button> <span class="hint-sm">${x.rows.length}${x.tot > x.rows.length ? " de " + x.tot : ""} actividad${x.tot === 1 ? "" : "es"}${escapeHtml(ingTxt)}</span>${(() => { const n = x.rows.filter((r) => r.estado === "decidir" || r.estado === "manual").length; return n ? ` <span class="hint-sm" style="color:#f59e0b;font-weight:600;">· ${n} para completar</span>` : ""; })()}</td><td style="text-align:center;">${est === "aplicada" ? chA(x.rows.find((r) => r.estado === "aplicada")) : CH[est]}</td></tr>`;
-    if (jur !== "Rio Negro") {
+    if (jur === SFE_JUR) {
+      const tt = sfeTotalAnio(x.c, anio);
+      cuerpo += `<tr class="alic-act"${abierto ? "" : ' style="display:none;"'}><td colspan="4" style="text-align:left;white-space:normal;padding:8px 8px 6px 28px;" class="hint-sm">Ingresos totales ${anio} (todas las jurisdicciones): <b style="color:var(--text);">${tt ? "$ " + escapeHtml(fmtMoneyRaw(tt.monto).replace(/,00$/, "")) + ` · ${tt.meses} mes${tt.meses === 1 ? "" : "es"}` : "sin datos"}</b></td></tr>`;
+    } else if (jur !== "Rio Negro") {
       const fu = ingresosJurFuente(x.c, anio, jur);
       cuerpo += `<tr class="alic-act"${abierto ? "" : ' style="display:none;"'}><td colspan="4" style="text-align:left;white-space:normal;padding:8px 8px 6px 28px;" class="hint-sm">Ingresos ${escapeHtml(jur)} ${anio}: <b style="color:var(--text);">${ing ? "$ " + escapeHtml(fmtMoneyRaw(ing.monto).replace(/,00$/, "")) : "sin datos"}</b>${fu && fu.txt && (fu.tipo === "cero" || fu.tipo === "falta") ? ` · ${escapeHtml(fu.txt.replace(/^\$ 0: /, ""))}` : ""}</td></tr>`;
     }
@@ -8034,7 +8080,7 @@ function alicClienteHtml(g, desde) {
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;"><input type="text" data-action="alic-q" value="${escapeHtml(state.alicQ || "")}" placeholder="🔍 Buscar cliente o actividad" style="width:260px;"><label class="hint-sm" style="display:flex;gap:6px;align-items:center;"><input type="checkbox" data-action="alic-solo"${solo ? " checked" : ""}> mostrar sólo lo que falta decidir</label><span style="flex:1;"></span><button type="button" class="btn btn-sm" data-action="alic-cli-todos" title="Abrir o cerrar las actividades de todos los clientes">${Object.values(state.alicAbierto || {}).some(Boolean) ? "Cerrar todos" : "Abrir todos"}</button><button type="button" class="btn btn-sm" data-action="alic-vista-act" title="La vista anterior, una fila por actividad">Ver por actividad</button></div>
     ${!porCli.length ? `<div style="text-align:center;padding:26px 10px;color:var(--muted);"><div style="font-size:26px;color:#4ade80;">✓</div><div style="font-size:14px;margin-top:6px;">${rows.length ? "No quedan alícuotas por aplicar en " + escapeHtml(jur === "Rio Negro" ? "Río Negro" : jur) + "." : "Esta jurisdicción no tiene actividades para actualizar."}</div></div>` : `<div class="table-scroll"><table style="width:100%;table-layout:fixed;"><colgroup><col style="width:44%"><col style="width:12%"><col style="width:26%"><col style="width:18%"></colgroup><thead><tr><th style="text-align:left;">Actividad</th><th style="text-align:center;">2026</th><th style="text-align:center;">2027</th><th style="text-align:center;">Estado</th></tr></thead>${cuerpo || `<tbody><tr><td colspan="4" class="hint-sm" style="text-align:center;padding:16px;">${solo ? "No queda nada por decidir." : "No hay clientes con alícuotas en esta jurisdicción."}</td></tr></tbody>`}</table></div>`}`;
 }
-function T_LEY(jur) { const T = alicLeyTabla2027(jur); return T ? T.ley.split(" (")[0] + " " + (jur === "CABA" ? "(CABA 2027)" : "(Río Negro 2027)") : "Ley 3589 (Neuquén 2027)"; }
+function T_LEY(jur) { const T = alicLeyTabla2027(jur); return T ? T.ley.split(" (")[0] + " " + (jur === "CABA" ? "(CABA 2027)" : jur === SFE_JUR ? "(Santa Fe 2027)" : "(Río Negro 2027)") : "Ley 3589 (Neuquén 2027)"; }
 function T_TIER(code) { return LEY2027_CABA.tiers.find((g) => g.codes.split(" ").includes(code)); }
 function alicCambia(f) {
   const n = state.alicNuevas || {}, c = state.alicCli || {};
